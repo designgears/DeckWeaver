@@ -9,10 +9,11 @@
 //! to a single worker thread. Everything the rest of the crate touches goes through the snapshot
 //! ([`AppStream`] values behind an `RwLock`) or the command channel.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use libpulse_binding::context::{Context, FlagSet as ContextFlagSet, State};
 use libpulse_binding::mainloop::standard::{IterateResult, Mainloop};
 use libpulse_binding::stream::{FlagSet as StreamFlagSet, PeekResult, State as StreamState, Stream};
 use libpulse_binding::volume::{ChannelVolumes, Volume};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::devices::{Device, DeviceType};
 
@@ -45,7 +46,8 @@ pub fn is_focused_device_id(device_id: &str) -> bool {
 /// handful of entries and the query is local IPC.
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
-/// Mainloop iteration cadence. Keeps command latency low without spinning a core.
+/// Mainloop iteration cadence while something is expected from the server: a query's reply, or the
+/// audio behind the level meters. Otherwise the worker sleeps until the next poll or command.
 const TICK: Duration = Duration::from_millis(10);
 
 /// Retry cadence when no sound server is reachable.
@@ -145,8 +147,9 @@ fn pid_matches_binary(pid: u32, binary: Option<&str>) -> bool {
     if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
         let comm = comm.trim().to_lowercase();
         // /proc/<pid>/comm is capped at 15 characters, so compare on that prefix.
+        // Bytes, because the cap can fall inside a multi-byte character.
         let cut = comm.len().min(binary.len()).min(15);
-        if cut > 0 && comm[..cut] == binary[..cut] {
+        if cut > 0 && comm.as_bytes()[..cut] == binary.as_bytes()[..cut] {
             return true;
         }
     }
@@ -184,6 +187,61 @@ fn sticky_focus(
     apps.iter().find(|app| app.key == key).cloned()
 }
 
+/// The app a window belongs to.
+///
+/// Matches on pid first, walking the process tree so a browser whose audio comes from a child
+/// process still resolves. Falls back to the window class, which covers apps that report a
+/// different pid for audio than for their window (some sandboxed and Flatpak apps do).
+fn match_window<'a>(
+    apps: &'a [AppStream],
+    window: &crate::focus::FocusedWindow,
+) -> Option<&'a AppStream> {
+    if window.pid != 0 {
+        let matched = apps.iter().find(|app| {
+            app.pids
+                .iter()
+                .any(|&stream_pid| crate::focus::is_same_or_descendant(stream_pid, window.pid))
+        });
+        if matched.is_some() {
+            return matched;
+        }
+    }
+
+    // Desktop entry identity, when the compositor reports it. This is the one key a sandboxed
+    // app shares with the compositor: its pid is from another namespace and its binary name
+    // ("firefox-bin") need not resemble what the compositor calls it, but both sides agree on
+    // "org.mozilla.firefox". Tried before the fuzzy class comparison because it is exact.
+    if !window.desktop_file.is_empty() {
+        let matched = apps.iter().find(|app| {
+            crate::icon_loader::find_desktop_id_for_app(&app.name, Some(&app.key))
+                .is_some_and(|id| id.eq_ignore_ascii_case(&window.desktop_file))
+        });
+        if matched.is_some() {
+            return matched;
+        }
+    }
+
+    if window.class.is_empty() {
+        return None;
+    }
+    let class = window.class.to_lowercase();
+    // Sandboxed apps land here rather than on the pid path, and they are exactly the ones
+    // whose identifiers disagree: Flatpak Firefox is binary "firefox-bin", name "Firefox",
+    // and a window class of either "firefox" or "org.mozilla.firefox" depending on how it
+    // was launched. Compare against every form rather than betting on one.
+    let class_tail = class.rsplit('.').next().unwrap_or(&class);
+    apps.iter().find(|app| {
+        let key = app.key.as_str();
+        let key_stem = key.strip_suffix("-bin").unwrap_or(key);
+        let name = app.name.to_lowercase();
+        key == class
+            || key_stem == class
+            || name == class
+            || key_stem == class_tail
+            || name == class_tail
+    })
+}
+
 /// Strip the key out of an `app:`-prefixed device id.
 pub fn app_key_from_device_id(device_id: &str) -> Option<&str> {
     device_id.strip_prefix(APP_DEVICE_PREFIX)
@@ -197,14 +255,50 @@ enum Command {
     Stop,
 }
 
+/// The apps playing audio, as of the last poll.
+#[derive(Default)]
+struct Snapshot {
+    apps: Vec<AppStream>,
+    /// Changes whenever the answer to "which app owns this window?" might, which is only when
+    /// apps or their processes come and go, not on a volume change.
+    generation: u64,
+}
+
+impl Snapshot {
+    fn publish(&mut self, apps: Vec<AppStream>) {
+        let same_apps = self.apps.len() == apps.len()
+            && self
+                .apps
+                .iter()
+                .zip(&apps)
+                .all(|(a, b)| (&a.key, &a.name, &a.pids) == (&b.key, &b.name, &b.pids));
+        if !same_apps {
+            self.generation += 1;
+        }
+        self.apps = apps;
+    }
+
+    fn get(&self, key: &str) -> Option<&AppStream> {
+        self.apps.iter().find(|app| app.key == key)
+    }
+}
+
+/// Which app the focused window belongs to, remembered for as long as neither side changes.
+struct FocusMatch {
+    focus_generation: u64,
+    apps_generation: u64,
+    key: Option<String>,
+}
+
 pub struct PulseBackend {
-    snapshot: Arc<RwLock<Vec<AppStream>>>,
+    snapshot: Arc<RwLock<Snapshot>>,
     /// App key -> current peak level, 0-100. Only populated while metering is on.
     peaks: Arc<RwLock<HashMap<String, u8>>>,
     /// Whether any action wants app levels. Off, the worker opens no monitor streams at all.
     metering: Arc<AtomicBool>,
     /// Key of the last app a focus-following action settled on. See [`PulseBackend::focused_app`].
     last_focused: RwLock<Option<String>>,
+    focus_match: Mutex<Option<FocusMatch>>,
     available: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     command_tx: Sender<Command>,
@@ -216,10 +310,11 @@ impl PulseBackend {
     pub fn new() -> Arc<Self> {
         let (command_tx, command_rx) = mpsc::channel();
         let backend = Arc::new(Self {
-            snapshot: Arc::new(RwLock::new(Vec::new())),
+            snapshot: Arc::default(),
             peaks: Arc::new(RwLock::new(HashMap::new())),
             metering: Arc::new(AtomicBool::new(false)),
             last_focused: RwLock::new(None),
+            focus_match: Mutex::new(None),
             available: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(true)),
             command_tx,
@@ -269,11 +364,11 @@ impl PulseBackend {
 
     /// Every app currently playing audio, sorted by display name.
     pub fn apps(&self) -> Vec<AppStream> {
-        self.snapshot.read().clone()
+        self.snapshot.read().apps.clone()
     }
 
     pub fn get(&self, key: &str) -> Option<AppStream> {
-        self.snapshot.read().iter().find(|a| a.key == key).cloned()
+        self.snapshot.read().get(key).cloned()
     }
 
     /// The app a focus-following action should control right now.
@@ -283,67 +378,42 @@ impl PulseBackend {
     /// the action useless in practice. So focusing a silent window keeps whatever was last
     /// resolved, and control only moves when you focus something that *is* playing.
     pub fn focused_app(&self, focus: &crate::focus::FocusTracker) -> Option<AppStream> {
-        let live = self.focused_app_live(focus);
-        let apps = self.snapshot.read();
-        let mut remembered = self.last_focused.write();
-        sticky_focus(live, &mut remembered, &apps)
+        let snapshot = self.snapshot.read();
+        let live = self.focused_app_live(&snapshot, focus);
+        sticky_focus(live, &mut self.last_focused.write(), &snapshot.apps)
     }
 
     /// The app owning the focused window, with no stickiness applied.
     ///
-    /// Matches on pid first, walking the process tree so a browser whose audio comes from a child
-    /// process still resolves. Falls back to the window class, which covers apps that report a
-    /// different pid for audio than for their window (some sandboxed and Flatpak apps do).
-    fn focused_app_live(&self, focus: &crate::focus::FocusTracker) -> Option<AppStream> {
-        let apps = self.snapshot.read();
-
-        if let Some(pid) = focus.focused_pid() {
-            let matched = apps.iter().find(|app| {
-                app.pids
-                    .iter()
-                    .any(|&stream_pid| crate::focus::is_same_or_descendant(stream_pid, pid))
-            });
-            if let Some(app) = matched {
-                return Some(app.clone());
+    /// Asked for every focus-following action on every frame, while matching reads `/proc` for each
+    /// stream's process tree, so the answer is kept until focus or the set of apps changes.
+    fn focused_app_live(
+        &self,
+        snapshot: &Snapshot,
+        focus: &crate::focus::FocusTracker,
+    ) -> Option<AppStream> {
+        // Read before the window itself: a change in between is then matched again next time.
+        let focus_generation = focus.generation();
+        let mut cached = self.focus_match.lock();
+        let current = cached.as_ref().filter(|m| {
+            (m.focus_generation, m.apps_generation) == (focus_generation, snapshot.generation)
+        });
+        let key = match current {
+            Some(focus_match) => focus_match.key.clone(),
+            None => {
+                let key = focus
+                    .focused()
+                    .and_then(|window| match_window(&snapshot.apps, &window))
+                    .map(|app| app.key.clone());
+                *cached = Some(FocusMatch {
+                    focus_generation,
+                    apps_generation: snapshot.generation,
+                    key: key.clone(),
+                });
+                key
             }
-        }
-
-        // Desktop entry identity, when the compositor reports it. This is the one key a sandboxed
-        // app shares with the compositor: its pid is from another namespace and its binary name
-        // ("firefox-bin") need not resemble what the compositor calls it, but both sides agree on
-        // "org.mozilla.firefox". Tried before the fuzzy class comparison because it is exact.
-        if let Some(desktop_id) = focus.focused_desktop_file() {
-            let matched = apps.iter().find(|app| {
-                crate::icon_loader::find_desktop_id_for_app(&app.name, Some(&app.key))
-                    .is_some_and(|id| id.eq_ignore_ascii_case(&desktop_id))
-            });
-            if let Some(app) = matched {
-                return Some(app.clone());
-            }
-        }
-
-        let class = focus.focused_class()?;
-        if class.is_empty() {
-            return None;
-        }
-        let class = class.to_lowercase();
-        // Sandboxed apps land here rather than on the pid path, and they are exactly the ones
-        // whose identifiers disagree: Flatpak Firefox is binary "firefox-bin", name "Firefox",
-        // and a window class of either "firefox" or "org.mozilla.firefox" depending on how it
-        // was launched. Compare against every form rather than betting on one.
-        let class_tail = class.rsplit('.').next().unwrap_or(&class);
-        apps.iter()
-            .find(|app| {
-                let key = app.key.as_str();
-                let key_stem = key.strip_suffix("-bin").unwrap_or(key);
-                let name = app.name.to_lowercase();
-                key == class
-                    || key_stem == class
-                    || name == class
-                    || key_stem == class_tail
-                    || name == class_tail
-            })
-            .cloned()
+        };
+        snapshot.get(&key?).cloned()
     }
 
     /// Resolve an `app:`-prefixed device id to a [`Device`], or `None` when that app is not
@@ -417,15 +487,15 @@ impl Drop for PulseBackend {
     }
 }
 
-/// Owns the mainloop and context for the whole process lifetime, reconnecting whenever the sound
-/// server goes away.
 /// State the worker publishes to the rest of the crate.
 struct Shared {
-    snapshot: Arc<RwLock<Vec<AppStream>>>,
+    snapshot: Arc<RwLock<Snapshot>>,
     peaks: Arc<RwLock<HashMap<String, u8>>>,
     metering: Arc<AtomicBool>,
 }
 
+/// Owns the mainloop and context for the whole process lifetime, reconnecting whenever the sound
+/// server goes away.
 fn worker(
     shared: Shared,
     available: Arc<AtomicBool>,
@@ -439,7 +509,7 @@ fn worker(
                 tracing::info!("connected to PulseAudio");
                 run_session(mainloop, context, &shared, &running, &command_rx);
                 available.store(false, Ordering::Relaxed);
-                shared.snapshot.write().clear();
+                shared.snapshot.write().publish(Vec::new());
                 shared.peaks.write().clear();
                 tracing::info!("lost PulseAudio connection");
             }
@@ -493,47 +563,42 @@ fn run_session(
     command_rx: &Receiver<Command>,
 ) {
     let snapshot = &shared.snapshot;
-    // The introspection callback fires on the mainloop, so results land here rather than being
-    // returned. Rc/RefCell keeps it single-threaded and avoids a lock on the hot path.
-    let poll_result: Rc<RwLock<Option<Vec<RawStream>>>> = Rc::new(RwLock::new(None));
+    let stream_query: Rc<RefCell<Query<Vec<RawStream>>>> = Rc::default();
     // Local changes the server has not confirmed yet. See `reconcile`.
     let mut pending: HashMap<String, PendingChange> = HashMap::new();
     // Apps the user has set a level on, and the streams already carrying it.
     let mut managed: HashMap<String, Managed> = HashMap::new();
     // Sink index -> display name. Sinks change far less often than streams, so this is refreshed
     // on its own slower cadence.
-    let sink_result: Rc<RwLock<Option<HashMap<u32, SinkMeta>>>> = Rc::new(RwLock::new(None));
+    let sink_query: Rc<RefCell<Query<HashMap<u32, SinkMeta>>>> = Rc::default();
     let mut sinks: HashMap<u32, SinkMeta> = HashMap::new();
     // Peak monitors, one per sink input, keyed by the input's index.
     let mut monitors: HashMap<u32, Monitor> = HashMap::new();
     let mut last_sink_poll = Instant::now() - SINK_POLL_INTERVAL;
-    let mut sink_inflight = false;
     let mut last_poll = Instant::now() - POLL_INTERVAL;
-    let mut inflight = false;
 
-    loop {
-        if !running.load(Ordering::SeqCst) {
-            return;
-        }
-
-        match mainloop.iterate(false) {
-            IterateResult::Quit(_) | IterateResult::Err(_) => return,
-            IterateResult::Success(_) => {}
+    while running.load(Ordering::SeqCst) {
+        // Handle everything that is ready, but no more than a burst, so commands get their turn.
+        for _ in 0..MAX_ITERATIONS {
+            match mainloop.iterate(false) {
+                IterateResult::Quit(_) | IterateResult::Err(_) => return,
+                IterateResult::Success(0) => break,
+                IterateResult::Success(_) => {}
+            }
         }
 
         if context.get_state() != State::Ready {
             return;
         }
 
-        if let Some(map) = sink_result.write().take() {
-            sink_inflight = false;
+        if let Some(map) = sink_query.borrow_mut().take() {
             sinks = map;
         }
 
-        if !sink_inflight && last_sink_poll.elapsed() >= SINK_POLL_INTERVAL {
+        if sink_query.borrow().is_idle() && last_sink_poll.elapsed() >= SINK_POLL_INTERVAL {
             last_sink_poll = Instant::now();
-            sink_inflight = true;
-            let target = sink_result.clone();
+            *sink_query.borrow_mut() = Query::InFlight;
+            let query = sink_query.clone();
             let mut collected: HashMap<u32, SinkMeta> = HashMap::new();
             context
                 .introspect()
@@ -550,47 +615,98 @@ fn run_session(
                             },
                         );
                     }
-                    ListResult::End => *target.write() = Some(std::mem::take(&mut collected)),
-                    ListResult::Error => *target.write() = None,
+                    ListResult::End => {
+                        *query.borrow_mut() = Query::Done(std::mem::take(&mut collected));
+                    }
+                    ListResult::Error => *query.borrow_mut() = Query::Idle,
                 });
         }
 
         // Publish whatever the last query produced.
-        if let Some(raw) = poll_result.write().take() {
-            inflight = false;
+        if let Some(raw) = stream_query.borrow_mut().take() {
             let mut apps = aggregate_with_sinks(raw, &sinks);
             reconcile(&mut apps, &mut pending);
             adopt_new_streams(&mut context, &mut apps, &mut managed, &mut pending);
-            *snapshot.write() = apps;
+            snapshot.write().publish(apps);
         }
 
-        sync_monitors(&mainloop, &mut monitors, &snapshot.read(), &sinks, shared);
+        sync_monitors(
+            &mainloop,
+            &mut monitors,
+            &snapshot.read().apps,
+            &sinks,
+            shared,
+        );
         read_peaks(&mut monitors, shared);
 
-        for command in command_rx.try_iter() {
-            match command {
-                Command::Stop => return,
-                other => apply(&mut context, snapshot, &mut pending, &mut managed, other),
-            }
-        }
-
-        if !inflight && last_poll.elapsed() >= POLL_INTERVAL {
+        if stream_query.borrow().is_idle() && last_poll.elapsed() >= POLL_INTERVAL {
             last_poll = Instant::now();
-            inflight = true;
-            let sink = poll_result.clone();
+            *stream_query.borrow_mut() = Query::InFlight;
+            let query = stream_query.clone();
             let mut collected = Vec::new();
             context
                 .introspect()
                 .get_sink_input_info_list(move |result| match result {
                     ListResult::Item(info) => collected.push(RawStream::from_info(info)),
-                    ListResult::End => *sink.write() = Some(std::mem::take(&mut collected)),
+                    ListResult::End => {
+                        *query.borrow_mut() = Query::Done(std::mem::take(&mut collected));
+                    }
                     // A failed query leaves the previous snapshot in place rather than blanking
                     // every action; the next poll will retry.
-                    ListResult::Error => *sink.write() = None,
+                    ListResult::Error => *query.borrow_mut() = Query::Idle,
                 });
         }
 
-        std::thread::sleep(TICK);
+        let expecting = shared.metering.load(Ordering::Relaxed)
+            || !stream_query.borrow().is_idle()
+            || !sink_query.borrow().is_idle();
+        let wait = if expecting {
+            TICK
+        } else {
+            POLL_INTERVAL.saturating_sub(last_poll.elapsed()).max(TICK)
+        };
+        // A command ends the wait at once, and the next pass sends it to the server.
+        let first = match command_rx.recv_timeout(wait) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        for command in std::iter::once(first).chain(command_rx.try_iter()) {
+            if matches!(command, Command::Stop) {
+                return;
+            }
+            apply(&mut context, snapshot, &mut pending, &mut managed, command);
+        }
+    }
+}
+
+/// Most mainloop iterations to run back to back before looking at commands again.
+const MAX_ITERATIONS: usize = 32;
+
+/// A list query to the server. The callback fires on the mainloop, on this same thread, so the
+/// result is left here for the worker's next pass.
+#[derive(Default)]
+enum Query<T> {
+    #[default]
+    Idle,
+    InFlight,
+    Done(T),
+}
+
+impl<T> Query<T> {
+    fn is_idle(&self) -> bool {
+        matches!(self, Query::Idle)
+    }
+
+    /// The finished result, leaving the query ready to be issued again.
+    fn take(&mut self) -> Option<T> {
+        match std::mem::take(self) {
+            Query::Done(result) => Some(result),
+            other => {
+                *self = other;
+                None
+            }
+        }
     }
 }
 
@@ -1184,89 +1300,69 @@ fn reconcile(apps: &mut [AppStream], pending: &mut HashMap<String, PendingChange
 /// behind the dial.
 fn apply(
     context: &mut Context,
-    snapshot: &Arc<RwLock<Vec<AppStream>>>,
+    snapshot: &RwLock<Snapshot>,
     pending: &mut HashMap<String, PendingChange>,
     managed: &mut HashMap<String, Managed>,
     command: Command,
 ) {
-    let (key, target_volume, target_mute) = {
-        let apps = snapshot.read();
-        let key = match &command {
-            Command::SetVolume { key, .. }
-            | Command::AdjustVolume { key, .. }
-            | Command::SetMute { key, .. }
-            | Command::ToggleMute { key } => key.clone(),
-            Command::Stop => return,
-        };
-        let Some(app) = apps.iter().find(|a| a.key == key) else {
-            return;
-        };
-
-        match &command {
-            Command::SetVolume { volume, .. } => (app.key.clone(), Some(*volume), None),
-            Command::AdjustVolume { delta, .. } => {
-                let next = (app.volume as i16 + delta).clamp(0, 100) as u8;
-                (app.key.clone(), Some(next), None)
-            }
-            Command::SetMute { muted, .. } => (app.key.clone(), None, Some(*muted)),
-            Command::ToggleMute { .. } => (app.key.clone(), None, Some(!app.is_muted)),
-            Command::Stop => return,
-        }
+    let key = match &command {
+        Command::SetVolume { key, .. }
+        | Command::AdjustVolume { key, .. }
+        | Command::SetMute { key, .. }
+        | Command::ToggleMute { key } => key,
+        Command::Stop => return,
     };
-
-    let (indices, channels) = {
-        let apps = snapshot.read();
-        match apps.iter().find(|a| a.key == key) {
-            Some(app) => (app.indices.clone(), app.channels),
-            None => return,
-        }
+    // Only this thread writes the snapshot, and nothing below waits on the server.
+    let mut snapshot = snapshot.write();
+    let Some(app) = snapshot.apps.iter_mut().find(|app| app.key == *key) else {
+        return;
     };
-
     let mut introspect = context.introspect();
 
-    if let Some(volume) = target_volume {
+    let (volume, muted) = match command {
+        Command::SetVolume { volume, .. } => (Some(volume), None),
+        Command::AdjustVolume { delta, .. } => {
+            let next = (app.volume as i16).saturating_add(delta).clamp(0, 100);
+            (Some(next as u8), None)
+        }
+        Command::SetMute { muted, .. } => (None, Some(muted)),
+        Command::ToggleMute { .. } => (None, Some(!app.is_muted)),
+        Command::Stop => return,
+    };
+
+    if let Some(volume) = volume {
         let mut channel_volumes = ChannelVolumes::default();
-        channel_volumes.set(channels.max(1), percent_to_volume(volume));
-        for index in &indices {
-            introspect.set_sink_input_volume(*index, &channel_volumes, None);
+        channel_volumes.set(app.channels.max(1), percent_to_volume(volume));
+        for &index in &app.indices {
+            introspect.set_sink_input_volume(index, &channel_volumes, None);
         }
+        app.volume = volume;
+    }
+    if let Some(muted) = muted {
+        for &index in &app.indices {
+            introspect.set_sink_input_mute(index, muted, None);
+        }
+        app.is_muted = muted;
     }
 
-    if let Some(muted) = target_mute {
-        for index in &indices {
-            introspect.set_sink_input_mute(*index, muted, None);
-        }
-    }
-
-    let mut apps = snapshot.write();
-    if let Some(app) = apps.iter_mut().find(|a| a.key == key) {
-        if let Some(volume) = target_volume {
-            app.volume = volume;
-        }
-        if let Some(muted) = target_mute {
-            app.is_muted = muted;
-        }
-        // From now on this app's level is the user's choice, and any stream it opens later gets
-        // it too.
-        managed.insert(
-            key.clone(),
-            Managed {
-                volume: app.volume,
-                muted: app.is_muted,
-                known: indices.iter().copied().collect(),
-            },
-        );
-
-        // Record what we expect to see so an in-flight poll cannot rewind it.
-        pending.insert(
-            key,
-            PendingChange {
-                volume: app.volume,
-                muted: app.is_muted,
-                since: Instant::now(),
-            },
-        );
-    }
+    // From now on this app's level is the user's choice, and any stream it opens later gets it too.
+    managed.insert(
+        app.key.clone(),
+        Managed {
+            volume: app.volume,
+            muted: app.is_muted,
+            known: app.indices.iter().copied().collect(),
+        },
+    );
+    // Record what we expect to see so an in-flight poll cannot rewind it.
+    pending.insert(
+        app.key.clone(),
+        PendingChange {
+            volume: app.volume,
+            muted: app.is_muted,
+            since: Instant::now(),
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1664,6 +1760,87 @@ mod tests {
 
         assert_eq!(fresh, vec![4]);
         assert_eq!(apps[0].volume, 65, "the level set before the reload still applies");
+    }
+
+    /// Only a change in which apps are playing may invalidate the remembered focus match.
+    #[test]
+    fn snapshot_generation_follows_the_apps_not_their_volume() {
+        let mut snapshot = Snapshot::default();
+        snapshot.publish(aggregate(vec![raw(
+            "msedge",
+            "Microsoft Edge",
+            1,
+            50,
+            false,
+        )]));
+        let first = snapshot.generation;
+
+        snapshot.publish(aggregate(vec![raw(
+            "msedge",
+            "Microsoft Edge",
+            1,
+            80,
+            true,
+        )]));
+        assert_eq!(snapshot.generation, first);
+        assert_eq!(snapshot.get("msedge").unwrap().volume, 80);
+
+        // Same app on a new process.
+        snapshot.publish(aggregate(vec![raw(
+            "msedge",
+            "Microsoft Edge",
+            2,
+            80,
+            true,
+        )]));
+        assert_ne!(snapshot.generation, first);
+
+        let second = snapshot.generation;
+        snapshot.publish(Vec::new());
+        assert_ne!(snapshot.generation, second);
+    }
+
+    #[test]
+    fn a_window_matches_by_process_then_by_class() {
+        let mut apps = aggregate(vec![
+            raw("firefox-bin", "Firefox", 1, 50, false),
+            raw("mpv", "mpv", 2, 50, false),
+        ]);
+        apps[1].pids = vec![std::process::id()];
+        let window = |pid, class: &str| crate::focus::FocusedWindow {
+            pid,
+            class: class.to_string(),
+            ..Default::default()
+        };
+        let matched = |w| match_window(&apps, &w).map(|app| app.key.as_str());
+
+        assert_eq!(matched(window(std::process::id(), "firefox")), Some("mpv"));
+        assert_eq!(
+            matched(window(0, "org.mozilla.Firefox")),
+            Some("firefox-bin")
+        );
+        assert_eq!(matched(window(0, "konsole")), None);
+        assert_eq!(matched(window(0, "")), None);
+    }
+
+    /// The error path used to leave the query marked as running, which ended polling for good.
+    #[test]
+    fn a_query_can_be_issued_again_once_it_is_over() {
+        let mut query = Query::InFlight;
+        assert!(query.take().is_none());
+        assert!(!query.is_idle(), "still waiting for the server");
+        query = Query::Done(7);
+        assert_eq!(query.take(), Some(7));
+        assert!(query.is_idle());
+    }
+
+    /// The 15 byte cap on a process name can fall inside a character.
+    #[test]
+    fn non_ascii_binary_names_do_not_panic() {
+        assert!(!pid_matches_binary(
+            std::process::id(),
+            Some("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}")
+        ));
     }
 
     #[test]

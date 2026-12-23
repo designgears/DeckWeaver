@@ -225,8 +225,8 @@ function openIconCombobox() {
   panel.hidden = false;
   trigger.setAttribute("aria-expanded", "true");
   iconComboboxOpen = true;
-  renderIconComboboxList();
   search.value = "";
+  renderIconComboboxList();
   search.focus();
 }
 
@@ -452,12 +452,19 @@ function populateSwitchDevices(payload, inputMode) {
   const physical = document.getElementById("physicalDevice");
   if (!physical) return;
   resetSelect(physical, "Select a physical device…");
+  // Node ids change across reboots and replugs, so the description identifies the saved device and
+  // the id only decides between two that share it.
+  const { hardware_device_description: description, hardware_device_node_id: nodeId } = settings;
+  const candidates = description
+    ? hardware.filter((device) => device.description === description)
+    : hardware.filter((device) => device.node_id === nodeId);
+  const saved = candidates.find((device) => device.node_id === nodeId) || candidates[0];
   for (const device of hardware) {
     const option = document.createElement("option");
     option.value = String(device.node_id ?? "");
     option.dataset.description = device.description || "";
     option.textContent = device.description || device.name || `Node ${device.node_id}`;
-    if (device.node_id === settings.hardware_device_node_id) option.selected = true;
+    if (device === saved) option.selected = true;
     physical.appendChild(option);
   }
 }

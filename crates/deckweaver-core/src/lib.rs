@@ -27,4 +27,4 @@ pub use pulse::{
     app_key_from_device_id, is_focused_device_id, AppStream, PulseBackend, APP_DEVICE_PREFIX,
     FOCUSED_APP_KEY, FOCUSED_DEVICE_ID,
 };
-pub use render::{ButtonRenderer, KnobRenderer, RenderParams, SliderRenderer};
+pub use render::{ButtonRenderer, KNOB_ICON_SIZE, KnobRenderer, RenderParams, SliderRenderer};

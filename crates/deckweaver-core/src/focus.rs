@@ -25,8 +25,8 @@
 //! GNOME on Wayland has no supported answer at all — it exposes no focus API without a shell
 //! extension — so it detects as unsupported and focus-following actions are hidden there.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 
@@ -64,12 +64,33 @@ pub struct FocusedWindow {
     pub desktop_file: String,
 }
 
-pub struct FocusTracker {
-    current: Arc<RwLock<Option<FocusedWindow>>>,
+/// What the backends write and the tracker reads.
+#[derive(Default)]
+struct FocusState {
+    current: RwLock<Option<FocusedWindow>>,
     /// Set once a compositor backend is actually reporting.
-    active: Arc<AtomicBool>,
-    /// Mirrors `current.pid` for lock-free reads on the render path.
-    pid: Arc<AtomicU32>,
+    active: AtomicBool,
+    /// Bumped when a different window gets focus. See [`FocusTracker::generation`].
+    generation: AtomicU64,
+}
+
+impl FocusState {
+    fn set(&self, window: FocusedWindow) {
+        let mut current = self.current.write();
+        // A caption changes with every page or track and says nothing about which app it is.
+        let same_owner = current.as_ref().is_some_and(|old| {
+            (old.pid, &old.class, &old.desktop_file)
+                == (window.pid, &window.class, &window.desktop_file)
+        });
+        *current = Some(window);
+        if !same_owner {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+pub struct FocusTracker {
+    state: Arc<FocusState>,
 }
 
 impl FocusTracker {
@@ -77,9 +98,7 @@ impl FocusTracker {
     /// stays inactive and focus-following actions report as unavailable.
     pub fn new() -> Arc<Self> {
         let tracker = Arc::new(Self {
-            current: Arc::new(RwLock::new(None)),
-            active: Arc::new(AtomicBool::new(false)),
-            pid: Arc::new(AtomicU32::new(0)),
+            state: Arc::default(),
         });
 
         let Some(backend) = detect_backend() else {
@@ -88,9 +107,7 @@ impl FocusTracker {
         };
         tracing::info!("focus tracking using the {} backend", backend.label());
 
-        let current = tracker.current.clone();
-        let active = tracker.active.clone();
-        let pid = tracker.pid.clone();
+        let state = tracker.state.clone();
 
         let spawned = std::thread::Builder::new()
             .name("deckweaver-focus".into())
@@ -107,9 +124,9 @@ impl FocusTracker {
                             return;
                         }
                     };
-                    runtime.block_on(serve(current, active, pid));
+                    runtime.block_on(serve(state));
                 }
-                other => poll_loop(other, current, active, pid),
+                other => poll_loop(other, &state),
             });
 
         if let Err(err) = spawned {
@@ -121,32 +138,17 @@ impl FocusTracker {
 
     /// True once a compositor backend is reporting focus changes.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.state.active.load(Ordering::Relaxed)
     }
 
     pub fn focused(&self) -> Option<FocusedWindow> {
-        self.current.read().clone()
+        self.state.current.read().clone()
     }
 
-    /// Pid of the process owning the focused window, or `None` when nothing is being tracked.
-    pub fn focused_pid(&self) -> Option<u32> {
-        match self.pid.load(Ordering::Relaxed) {
-            0 => None,
-            pid => Some(pid),
-        }
-    }
-
-    pub fn focused_class(&self) -> Option<String> {
-        self.current.read().as_ref().map(|w| w.class.clone())
-    }
-
-    /// Desktop entry id of the focused window, when the compositor reports one.
-    pub fn focused_desktop_file(&self) -> Option<String> {
-        self.current
-            .read()
-            .as_ref()
-            .map(|w| w.desktop_file.clone())
-            .filter(|id| !id.is_empty())
+    /// Changes whenever another app may own the focused window, so a caller can keep what it
+    /// worked out about the last one until then.
+    pub fn generation(&self) -> u64 {
+        self.state.generation.load(Ordering::Acquire)
     }
 }
 
@@ -220,8 +222,7 @@ fn detect_backend_from(get: impl Fn(&str) -> Option<String>) -> Option<Backend> 
 }
 
 struct FocusService {
-    current: Arc<RwLock<Option<FocusedWindow>>>,
-    pid: Arc<AtomicU32>,
+    state: Arc<FocusState>,
 }
 
 #[zbus::interface(name = "com.designgears.DeckWeaver.Focus")]
@@ -235,10 +236,8 @@ impl FocusService {
         caption: String,
         desktop_file: String,
     ) {
-        let pid: u32 = pid.trim().parse().unwrap_or(0);
-        self.pid.store(pid, Ordering::Relaxed);
-        *self.current.write() = Some(FocusedWindow {
-            pid,
+        self.state.set(FocusedWindow {
+            pid: pid.trim().parse().unwrap_or(0),
             class,
             caption,
             // KWin reports this with a trailing ".desktop" on some versions; normalise it so it
@@ -251,14 +250,9 @@ impl FocusService {
     }
 }
 
-async fn serve(
-    current: Arc<RwLock<Option<FocusedWindow>>>,
-    active: Arc<AtomicBool>,
-    pid: Arc<AtomicU32>,
-) {
+async fn serve(state: Arc<FocusState>) {
     let service = FocusService {
-        current,
-        pid: pid.clone(),
+        state: state.clone(),
     };
 
     let connection = match zbus::connection::Builder::session()
@@ -284,7 +278,7 @@ async fn serve(
         return;
     }
 
-    active.store(true, Ordering::Relaxed);
+    state.active.store(true, Ordering::Relaxed);
     tracing::info!("focus tracking active via KWin");
 
     // Nothing else to drive: the script calls in as focus changes. Park the runtime so the
@@ -366,25 +360,14 @@ fn parent_pid(pid: u32) -> Option<u32> {
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Drive a backend that has to be asked rather than one that reports on its own.
-fn poll_loop(
-    backend: Backend,
-    current: Arc<RwLock<Option<FocusedWindow>>>,
-    active: Arc<AtomicBool>,
-    pid: Arc<AtomicU32>,
-) {
-    // Only claim to be tracking once something has actually answered. A compositor's socket can
-    // be set in the environment while its CLI is missing from the image, and reporting "active"
-    // in that case would offer the user an option that never resolves.
-    let mut ever_answered = false;
-
+fn poll_loop(backend: Backend, state: &FocusState) {
     loop {
         if let Some(window) = probe(backend) {
-            if !ever_answered {
-                ever_answered = true;
-                active.store(true, Ordering::Relaxed);
-            }
-            pid.store(window.pid, Ordering::Relaxed);
-            *current.write() = Some(window);
+            state.set(window);
+            // Only claim to be tracking once something has actually answered. A compositor's
+            // socket can be set in the environment while its CLI is missing from the image, and
+            // reporting "active" in that case would offer the user an option that never resolves.
+            state.active.store(true, Ordering::Relaxed);
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -663,6 +646,24 @@ mod tests {
             ])),
             None
         );
+    }
+
+    /// A new tab title must not make every focus-following action match its app again.
+    #[test]
+    fn generation_follows_the_window_owner_not_its_caption() {
+        let state = FocusState::default();
+        let window = |pid, caption: &str| FocusedWindow {
+            pid,
+            caption: caption.to_string(),
+            ..Default::default()
+        };
+        state.set(window(1, "One"));
+        let first = state.generation.load(Ordering::Acquire);
+        state.set(window(1, "Two"));
+        assert_eq!(state.generation.load(Ordering::Acquire), first);
+        assert_eq!(state.current.read().as_ref().unwrap().caption, "Two");
+        state.set(window(2, "Two"));
+        assert_ne!(state.generation.load(Ordering::Acquire), first);
     }
 
     #[test]

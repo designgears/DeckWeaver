@@ -7,6 +7,7 @@
 use super::common::*;
 use super::text::{draw_text, truncate_to_width, TextAlign, TextStyle};
 use super::theme;
+use crate::action::CachedIcon;
 use tiny_skia::Pixmap;
 
 pub struct KnobRenderer {
@@ -37,21 +38,25 @@ impl KnobRenderer {
     pub fn render_internal_png(
         &self,
         params: &RenderParams,
-        icon_png: Option<Vec<u8>>,
+        icon: Option<&CachedIcon>,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&self.render_internal(params, icon_png, None)?)
+        let mut pixmap = self.render_base(params, icon)?;
+        self.render_meter_overlay(&mut pixmap, params);
+        Some(pixmap_to_rgba(pixmap))
     }
 
-    pub fn render_internal_png_with_cached(
-        &self,
-        params: &RenderParams,
-        cached_icon: Option<&crate::action::CachedIcon>,
-    ) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&self.render_internal(params, None, cached_icon)?)
+    /// The same frame from an already drawn [`KnobRenderer::render_base`], adding only the meter.
+    pub fn render_over_base(&self, params: &RenderParams, base: &Pixmap) -> (Vec<u8>, u32, u32) {
+        let mut pixmap = base.clone();
+        self.render_meter_overlay(&mut pixmap, params);
+        pixmap_to_rgba(pixmap)
     }
 
     pub fn render_unavailable_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_unavailable_pixmap(self.width, self.height)?)
+        Some(pixmap_to_rgba(create_unavailable_pixmap(
+            self.width,
+            self.height,
+        )?))
     }
 
     /// A dimmed strip with an explanatory line, for an app action with nothing to control.
@@ -60,49 +65,30 @@ impl KnobRenderer {
     /// nothing happens to be playing is the normal resting state, not a fault, so it reads as a
     /// dimmed dial with the reason spelled out instead.
     pub fn render_idle_internal(&self, message: &str) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_idle_pixmap(
+        Some(pixmap_to_rgba(create_idle_pixmap(
             self.width,
             self.height,
             message,
             theme::NAME_SIZE,
-        )?)
+        )?))
     }
 
     pub fn render_loading_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_filled_pixmap(
+        Some(pixmap_to_rgba(create_filled_pixmap(
             self.width,
             self.height,
             COLOR_TRANSPARENT,
-        )?)
-    }
-
-    fn render_internal(
-        &self,
-        params: &RenderParams,
-        icon_png: Option<Vec<u8>>,
-        cached_icon: Option<&crate::action::CachedIcon>,
-    ) -> Option<Pixmap> {
-        let mut pixmap = self.render_base(params, icon_png, cached_icon)?;
-
-        if params.meters_enabled && params.meter_value > 0 {
-            self.render_meter_overlay(&mut pixmap, params);
-        }
-
-        Some(pixmap)
+        )?))
     }
 
     /// Everything except the meter fill. Cached by the render loop and cloned per frame, so it
     /// must not depend on the meter value.
-    pub fn render_base(
-        &self,
-        params: &RenderParams,
-        icon_png: Option<Vec<u8>>,
-        cached_icon: Option<&crate::action::CachedIcon>,
-    ) -> Option<Pixmap> {
+    pub fn render_base(&self, params: &RenderParams, icon: Option<&CachedIcon>) -> Option<Pixmap> {
         let mut pixmap = Pixmap::new(self.width, self.height)?;
-        fill_background(&mut pixmap, COLOR_TRANSPARENT);
 
-        self.draw_icon(&mut pixmap, icon_png, cached_icon);
+        if let Some(icon) = icon {
+            self.draw_icon(&mut pixmap, icon);
+        }
         self.draw_header(&mut pixmap, params);
         self.draw_volume_bar(&mut pixmap, params);
         self.draw_status_row(&mut pixmap, params);
@@ -111,7 +97,7 @@ impl KnobRenderer {
     }
 
     /// The meter fill only — drawn on top of a clone of the cached base every frame.
-    pub fn render_meter_overlay(&self, pixmap: &mut Pixmap, params: &RenderParams) {
+    fn render_meter_overlay(&self, pixmap: &mut Pixmap, params: &RenderParams) {
         if !params.meters_enabled || params.meter_value == 0 {
             return;
         }
@@ -161,29 +147,14 @@ impl KnobRenderer {
 
     // -- drawing ------------------------------------------------------------
 
-    fn draw_icon(
-        &self,
-        pixmap: &mut Pixmap,
-        icon_png: Option<Vec<u8>>,
-        cached_icon: Option<&crate::action::CachedIcon>,
-    ) {
-        if let Some(cached) = cached_icon {
-            self.blit_icon(pixmap, &cached.rgba8, cached.width, cached.height);
-        } else if let Some(png) = icon_png
-            && let Some((rgba, sw, sh)) = decode_icon(&png, theme::ICON_SIZE)
-        {
-            self.blit_icon(pixmap, &rgba, sw, sh);
-        }
-    }
-
-    fn blit_icon(&self, pixmap: &mut Pixmap, rgba: &image::RgbaImage, sw: u32, sh: u32) {
+    fn draw_icon(&self, pixmap: &mut Pixmap, icon: &CachedIcon) {
         // Centre within the icon box so differently-proportioned icons stay put.
-        let x = (theme::PAD + (theme::ICON_SIZE - sw as f32) * 0.5).round() as i32;
-        let y = (theme::ICON_Y + (theme::ICON_SIZE - sh as f32) * 0.5).round() as i32;
+        let x = (theme::PAD + (theme::ICON_SIZE - icon.width as f32) * 0.5).round() as i32;
+        let y = (theme::ICON_Y + (theme::ICON_SIZE - icon.height as f32) * 0.5).round() as i32;
 
         // Icons are typically white glyphs, so they need the same surround as the text.
-        blit_outline(pixmap, rgba, x, y, &theme::CONTENT_OUTLINE);
-        blit_rgba8(pixmap, rgba, x, y);
+        blit_outline(pixmap, &icon.rgba8, x, y, &theme::CONTENT_OUTLINE);
+        blit_rgba8(pixmap, &icon.rgba8, x, y);
     }
 
     fn draw_header(&self, pixmap: &mut Pixmap, params: &RenderParams) {

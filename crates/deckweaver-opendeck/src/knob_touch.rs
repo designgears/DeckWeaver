@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deckweaver_core::ActionType;
 use log::debug;
@@ -68,26 +68,17 @@ pub async fn handle_dial_up(
     }
 }
 
-struct TouchTapState {
-    pending: bool,
-    last_tap: Instant,
-    settings: ActionSettings,
-    flush_task: Option<JoinHandle<()>>,
-}
+/// First taps waiting to see whether a second one follows. As with the hold timers, an entry is
+/// present only while its timer is still running.
+static TAP_TIMERS: Lazy<Mutex<HashMap<String, JoinHandle<()>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
-impl Default for TouchTapState {
-    fn default() -> Self {
-        Self {
-            pending: false,
-            last_tap: Instant::now(),
-            settings: ActionSettings::default(),
-            flush_task: None,
-        }
+/// Drop a tap still waiting for its second one when the knob leaves the deck.
+pub fn forget(instance_id: &str) {
+    if let Some(timer) = TAP_TIMERS.lock().remove(instance_id) {
+        timer.abort();
     }
 }
-
-static TOUCH_TAP_STATES: Lazy<Mutex<HashMap<String, TouchTapState>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// One tap cycles the mute profile and two taps within [`DOUBLE_TAP_WINDOW`] toggle the mix, so a
 /// first tap is held back until the window has passed without a second one.
@@ -100,58 +91,31 @@ pub async fn handle_touch_press(instance: &Instance, settings: ActionSettings) {
         let _ = toggle_active_profile_mute(instance, settings).await;
         return;
     }
-    let instance_id = instance.instance_id.to_string();
-    let now = Instant::now();
+    let id = instance.instance_id.to_string();
 
-    let double_tap = {
-        let mut states = TOUCH_TAP_STATES.lock();
-        let state = states.entry(instance_id.clone()).or_default();
-        if let Some(task) = state.flush_task.take() {
-            task.abort();
-        }
-        let double_tap = state.pending && now.duration_since(state.last_tap) <= DOUBLE_TAP_WINDOW;
-        state.pending = !double_tap;
-        if !double_tap {
-            state.last_tap = now;
-        }
-        state.settings = settings.clone();
-        double_tap
-    };
-
-    if double_tap {
-        debug!("DeckWeaver knob double tap on {}", instance_id);
+    let first_tap = TAP_TIMERS.lock().remove(&id);
+    if let Some(timer) = first_tap {
+        timer.abort();
+        debug!("DeckWeaver knob double tap on {}", id);
         let _ = toggle_knob_mix(instance, settings).await;
         return;
     }
 
-    let id = instance_id.clone();
+    let task_id = id.clone();
     let task = tokio::spawn(async move {
         tokio::time::sleep(DOUBLE_TAP_WINDOW).await;
-        let settings = {
-            let mut states = TOUCH_TAP_STATES.lock();
-            let Some(state) = states.get_mut(&id) else {
-                return;
-            };
-            if !state.pending {
-                return;
-            }
-            state.pending = false;
-            state.flush_task = None;
-            state.settings.clone()
-        };
-        let Some(instance) = openaction::get_instance(id.clone()).await else {
-            debug!("DeckWeaver knob tap dropped: instance {} gone", id);
+        // Already gone when a second tap got here first.
+        if TAP_TIMERS.lock().remove(&task_id).is_none() {
+            return;
+        }
+        let Some(instance) = openaction::get_instance(task_id.clone()).await else {
+            debug!("DeckWeaver knob tap dropped: instance {} gone", task_id);
             return;
         };
-        debug!("DeckWeaver knob single tap on {}", id);
+        debug!("DeckWeaver knob single tap on {}", task_id);
         let _ = cycle_mute_profile(&instance, settings).await;
     });
-
-    TOUCH_TAP_STATES
-        .lock()
-        .entry(instance_id)
-        .or_default()
-        .flush_task = Some(task);
+    TAP_TIMERS.lock().insert(id, task);
 }
 
 pub async fn cycle_mute_profile(
@@ -176,7 +140,7 @@ pub async fn toggle_active_profile_mute(
         return Ok(());
     }
     let config = build_config_for_instance(instance, ActionType::Knob, &settings);
-    let Some(muted) = core().lock().toggle_mute_profile(&config) else {
+    let Some(muted) = core().toggle_mute_profile(&config) else {
         return Ok(());
     };
     data[idx] = muted;
@@ -201,6 +165,6 @@ pub async fn toggle_knob_mix(
         return Ok(());
     }
 
-    core().lock().toggle_target_mix(device_id);
+    core().toggle_target_mix(device_id);
     Ok(())
 }

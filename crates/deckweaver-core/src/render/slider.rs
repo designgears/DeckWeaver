@@ -24,30 +24,34 @@ impl SliderRenderer {
         is_top: bool,
         is_horizontal: bool,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&self.render_internal(params, is_top, is_horizontal)?)
+        Some(pixmap_to_rgba(self.render_internal(
+            params,
+            is_top,
+            is_horizontal,
+        )?))
     }
 
     /// Dimmed placeholder with a reason, used instead of the fault cross when an app action simply
     /// has nothing playing to control.
     pub fn render_idle_internal(&self, message: &str) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_idle_pixmap(
+        Some(pixmap_to_rgba(create_idle_pixmap(
             self.button_size,
             self.button_size,
             message,
             theme::LABEL_SIZE,
-        )?)
+        )?))
     }
 
     pub fn render_unavailable_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_unavailable_pixmap(
+        Some(pixmap_to_rgba(create_unavailable_pixmap(
             self.button_size,
             self.button_size,
-        )?)
+        )?))
     }
 
     pub fn render_loading_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
         let params = RenderParams::default();
-        pixmap_to_rgba(&self.render_internal(&params, true, false)?)
+        Some(pixmap_to_rgba(self.render_internal(&params, true, false)?))
     }
 
     fn render_internal(
@@ -57,7 +61,6 @@ impl SliderRenderer {
         is_horizontal: bool,
     ) -> Option<Pixmap> {
         let mut full = Pixmap::new(self.button_size, self.button_size * 2)?;
-        fill_background(&mut full, COLOR_TRANSPARENT);
 
         self.draw_slider_stack(&mut full, params);
         self.render_meter_overlay(&mut full, params);

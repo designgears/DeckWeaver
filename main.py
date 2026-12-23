@@ -1278,15 +1278,31 @@ class _HardwareSwitchButtonAction(ButtonAction):
         self._hardware_device_description = settings.get("hardware_device_description")
         self._hardware_device_name = settings.get("hardware_device_name")
 
-        # Resolve node_id from the stored description (which is stable across reboots)
-        if self._hardware_device_description is not None and self._hardware_device_node_id is None:
-            for device in self._hardware_devices():
-                if device.description == self._hardware_device_description:
-                    self._hardware_device_node_id = device.node_id
-                    # Back-fill name if missing
-                    if not self._hardware_device_name and device.name:
-                        self._hardware_device_name = device.name
-                    break
+        self._resolve_hardware_node_id()
+
+    def _resolve_hardware_node_id(self):
+        """Find the selected device's current node id from its description.
+
+        PipeWire hands out node ids anew on every start and replug, and nothing is listed until
+        PipeWeaver has connected, so this also runs on each press rather than only on load.
+        """
+        if self._hardware_device_description is None:
+            return
+        matches = [
+            device for device in self._hardware_devices()
+            if device.description == self._hardware_device_description
+        ]
+        if not matches:
+            self._hardware_device_node_id = None
+            return
+        # Two identical devices share a description; keep the one that was picked.
+        device = next(
+            (d for d in matches if d.node_id == self._hardware_device_node_id), matches[0]
+        )
+        self._hardware_device_node_id = device.node_id
+        # Back-fill name if missing
+        if not self._hardware_device_name and device.name:
+            self._hardware_device_name = device.name
 
     def _hardware_device_subtitle(self) -> str:
         return self._hardware_device_name or self.plugin_base.lm.get(
@@ -1405,6 +1421,7 @@ class _HardwareSwitchButtonAction(ButtonAction):
     def event_callback(self, event: Any, data: Any):
         if event != Input.Key.Events.SHORT_UP:
             return
+        self._resolve_hardware_node_id()
         if not self._device_id or self._hardware_device_node_id is None:
             return
 

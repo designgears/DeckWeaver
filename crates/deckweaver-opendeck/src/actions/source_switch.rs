@@ -21,15 +21,7 @@ impl DeckAction for SourceSwitchAction {
         _instance: &Instance,
         settings: &ActionSettings,
     ) -> OpenActionResult<()> {
-        let (Some(target_id), Some(node_id)) = (
-            settings.device_id.as_deref(),
-            settings.hardware_device_node_id,
-        ) else {
-            return Ok(());
-        };
-        crate::shared::core()
-            .lock()
-            .switch_output_hardware_device(target_id, node_id);
+        crate::shared::switch_hardware_device(settings, false);
         Ok(())
     }
 }

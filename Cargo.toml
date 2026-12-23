@@ -33,7 +33,6 @@ ab_glyph = "0.2"
 parking_lot = "0.12"
 log = "0.4"
 tracing = { version = "0.1", features = ["log"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.release]
 lto = true

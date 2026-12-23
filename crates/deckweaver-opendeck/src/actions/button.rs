@@ -41,9 +41,7 @@ impl DeckAction for ButtonAction {
             return Ok(());
         };
         if settings.key_volume_step() == 0 {
-            crate::shared::core()
-                .lock()
-                .toggle_mute(device_id, settings.parse_device_type());
+            crate::shared::core().toggle_mute(device_id, settings.parse_device_type());
         }
         Ok(())
     }

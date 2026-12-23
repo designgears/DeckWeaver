@@ -2,7 +2,8 @@ use crate::devices::{Device, DeviceType};
 use parking_lot::RwLock;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionType {
@@ -26,7 +27,7 @@ pub struct ActionConfig {
     pub meter_color: Option<(u8, u8, u8, u8)>,
     pub orientation: String,
     pub is_top: bool,
-    pub icon_png: Option<Vec<u8>>,
+    pub icon_png: Option<Arc<[u8]>>,
     pub icon_path: Option<String>,
     pub button_overlay: bool,
     pub source_mix_b: bool,
@@ -77,6 +78,20 @@ impl ActionConfig {
 }
 
 impl ActionConfig {
+    /// Whether this action draws a level meter. Buttons never do, whatever `meters_enabled` says
+    /// (it defaults to on for every action), so a level change must not redraw them or keep the
+    /// meter feeds open.
+    pub fn shows_meter(&self) -> bool {
+        self.meters_enabled && self.action_type != ActionType::Button
+    }
+
+    /// Whether this action controls an app's audio streams rather than a PipeWeaver device.
+    pub fn is_app_action(&self) -> bool {
+        self.device_id
+            .as_deref()
+            .is_some_and(|id| crate::pulse::app_key_from_device_id(id).is_some())
+    }
+
     /// The knob-only settings that change what the strip shows.
     fn hash_knob_settings(&self, hasher: &mut DefaultHasher) {
         self.source_mix_b.hash(hasher);
@@ -100,7 +115,8 @@ fn hash_device_state(device: &Device, hasher: &mut DefaultHasher) {
     device.color.hash(hasher);
 }
 
-#[derive(Debug, Clone)]
+/// An action's icon, decoded and scaled to the box the renderer draws it in.
+#[derive(Debug)]
 pub struct CachedIcon {
     pub rgba8: image::RgbaImage,
     pub width: u32,
@@ -110,7 +126,28 @@ pub struct CachedIcon {
     pub accent: Option<(u8, u8, u8)>,
 }
 
-#[derive(Debug, Clone)]
+impl CachedIcon {
+    /// Decode an image and aspect-fit it into a `max_size` box. `None` when it cannot be decoded.
+    pub fn decode(data: &[u8], max_size: f32) -> Option<Self> {
+        let img = image::load_from_memory(data).ok()?;
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        // Not clamped to 1.0: a source smaller than the slot is scaled up here instead, which is
+        // still a single resample from the original rather than a second one.
+        let scale = (max_size / iw).min(max_size / ih);
+        let (width, height) = ((iw * scale) as u32, (ih * scale) as u32);
+        let rgba8 = img
+            .resize(width, height, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        Some(Self {
+            accent: crate::icon_loader::dominant_accent(&rgba8),
+            rgba8,
+            width,
+            height,
+        })
+    }
+}
+
+#[derive(Debug)]
 pub struct CachedBaseRender {
     pub pixmap: tiny_skia::Pixmap,
     pub base_hash: u64,
@@ -123,8 +160,10 @@ pub struct ActionState {
     pub meter_value: AtomicU8,
     pub last_render_hash: AtomicU64,
     pub last_label: RwLock<Option<String>>,
-    pub cached_icon: RwLock<Option<(u64, CachedIcon)>>,
-    pub cached_base: RwLock<Option<CachedBaseRender>>,
+    /// The last icon asked for, keyed by its source. An icon that could not be decoded is cached
+    /// as `None`, so a broken file is tried (and warned about) once rather than on every frame.
+    pub cached_icon: RwLock<Option<(u64, Option<Arc<CachedIcon>>)>>,
+    pub cached_base: RwLock<Option<Arc<CachedBaseRender>>>,
 }
 
 impl ActionState {
@@ -170,76 +209,44 @@ impl ActionState {
         hasher.finish()
     }
 
-    pub fn needs_base_rebuild(&self) -> bool {
-        let current_hash = self.base_hash();
-        let cached = self.cached_base.read();
-        cached.as_ref().is_none_or(|c| c.base_hash != current_hash)
+    /// The cached base render, if it was drawn from a state hashing to `base_hash`.
+    pub fn cached_base_for(&self, base_hash: u64) -> Option<Arc<CachedBaseRender>> {
+        self.cached_base
+            .read()
+            .as_ref()
+            .filter(|cached| cached.base_hash == base_hash)
+            .cloned()
     }
 
+    /// The configured icon scaled to `max_size`: the PNG the host supplied, else the file at
+    /// `icon_path`. Read and decoded only when the source changes, which for a file means its
+    /// path, size or modification time.
     pub fn get_cached_icon(
         &self,
         png_data: Option<&[u8]>,
         icon_path: Option<&str>,
         max_size: f32,
-    ) -> Option<CachedIcon> {
-        let Some((icon_hash, png_data)) = self.resolve_icon_source(png_data, icon_path) else {
+    ) -> Option<Arc<CachedIcon>> {
+        let Some(source_hash) = icon_source_hash(png_data, icon_path, max_size) else {
             *self.cached_icon.write() = None;
             return None;
         };
 
+        if let Some((cached_hash, icon)) = self.cached_icon.read().as_ref()
+            && *cached_hash == source_hash
         {
-            let cached = self.cached_icon.read();
-            if let Some((cached_hash, cached_icon)) = cached.as_ref()
-                && *cached_hash == icon_hash
-            {
-                return Some(cached_icon.clone());
-            }
+            return icon.clone();
         }
 
-        let Ok(img) = image::load_from_memory(&png_data) else {
-            return None;
-        };
-
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        // Not clamped to 1.0: a source smaller than the slot is scaled up here instead, which is
-        // still a single resample from the original rather than a second one.
-        let scale = (max_size / iw).min(max_size / ih);
-        let (sw, sh) = ((iw * scale) as u32, (ih * scale) as u32);
-
-        let resized = img
-            .resize(sw, sh, image::imageops::FilterType::Triangle)
-            .to_rgba8();
-
-        let accent = crate::icon_loader::dominant_accent(&resized);
-        let cached = CachedIcon {
-            rgba8: resized,
-            width: sw,
-            height: sh,
-            accent,
-        };
-
-        *self.cached_icon.write() = Some((icon_hash, cached.clone()));
-
-        Some(cached)
-    }
-
-    fn resolve_icon_source(
-        &self,
-        png_data: Option<&[u8]>,
-        icon_path: Option<&str>,
-    ) -> Option<(u64, Vec<u8>)> {
-        let mut hasher = DefaultHasher::new();
-        if let Some(png_data) = png_data {
-            0u8.hash(&mut hasher);
-            png_data.hash(&mut hasher);
-            return Some((hasher.finish(), png_data.to_vec()));
+        let icon = match png_data {
+            Some(png) => CachedIcon::decode(png, max_size),
+            None => icon_path
+                .and_then(crate::icon_loader::load_icon_native_png_bytes)
+                .and_then(|png| CachedIcon::decode(&png, max_size)),
         }
-
-        let icon_path = icon_path?;
-        1u8.hash(&mut hasher);
-        icon_path.hash(&mut hasher);
-        let png_data = crate::icon_loader::load_icon_native_png_bytes(icon_path)?;
-        Some((hasher.finish(), png_data))
+        .map(Arc::new);
+        *self.cached_icon.write() = Some((source_hash, icon.clone()));
+        icon
     }
 
     pub fn label_changed(&self, new_label: Option<&str>) -> bool {
@@ -274,7 +281,9 @@ impl ActionState {
         if self.config.action_type == ActionType::Knob {
             self.config.hash_knob_settings(&mut hasher);
         }
-        self.get_meter().hash(&mut hasher);
+        if self.config.shows_meter() {
+            self.get_meter().hash(&mut hasher);
+        }
 
         if let Some(ref device) = self.device {
             device.id.hash(&mut hasher);
@@ -291,6 +300,26 @@ impl ActionState {
         let last = self.last_render_hash.swap(current, Ordering::Relaxed);
         current != last
     }
+}
+
+/// Identity of an icon source, or `None` when there is none (nothing configured, or no such file).
+fn icon_source_hash(
+    png_data: Option<&[u8]>,
+    icon_path: Option<&str>,
+    max_size: f32,
+) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    max_size.to_bits().hash(&mut hasher);
+    if let Some(png_data) = png_data {
+        png_data.hash(&mut hasher);
+    } else {
+        let icon_path = icon_path?;
+        let meta = std::fs::metadata(icon_path).ok()?;
+        icon_path.hash(&mut hasher);
+        meta.len().hash(&mut hasher);
+        meta.modified().ok().hash(&mut hasher);
+    }
+    Some(hasher.finish())
 }
 
 #[cfg(test)]
@@ -323,6 +352,21 @@ mod tests {
         }
     }
 
+    fn base_render(base_hash: u64) -> Arc<CachedBaseRender> {
+        Arc::new(CachedBaseRender {
+            pixmap: tiny_skia::Pixmap::new(200, 100).unwrap(),
+            base_hash,
+        })
+    }
+
+    fn png(size: u32) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(size, size, image::Rgba([200, 30, 30, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
     #[test]
     fn first_frame_requires_render() {
         let state = ActionState::new(config());
@@ -349,15 +393,12 @@ mod tests {
         assert!(!state.needs_render());
 
         let base_hash = state.base_hash();
-        *state.cached_base.write() = Some(CachedBaseRender {
-            pixmap: tiny_skia::Pixmap::new(200, 100).unwrap(),
-            base_hash,
-        });
-        assert!(!state.needs_base_rebuild());
+        *state.cached_base.write() = Some(base_render(base_hash));
+        assert!(state.cached_base_for(state.base_hash()).is_some());
 
         state.device = Some(device("Game"));
         assert!(state.needs_render());
-        assert!(state.needs_base_rebuild());
+        assert!(state.cached_base_for(state.base_hash()).is_none());
     }
 
     /// Recolouring a device in PipeWeaver has to redraw at once, like a volume change: the knob's
@@ -373,14 +414,58 @@ mod tests {
         assert!(!state.needs_render());
 
         let base_hash = state.base_hash();
-        *state.cached_base.write() = Some(CachedBaseRender {
-            pixmap: tiny_skia::Pixmap::new(200, 100).unwrap(),
-            base_hash,
-        });
+        *state.cached_base.write() = Some(base_render(base_hash));
 
         dev.color = Some(DeviceColor { red: 220, green: 40, blue: 40 });
         state.device = Some(dev);
         assert!(state.needs_render());
-        assert!(state.needs_base_rebuild());
+        assert!(state.cached_base_for(state.base_hash()).is_none());
+    }
+
+    /// Buttons draw no meter, so a level change must not redraw an identical image.
+    #[test]
+    fn meter_change_does_not_redraw_a_button() {
+        let mut config = config();
+        config.action_type = ActionType::Button;
+        assert!(config.meters_enabled, "on by default, for buttons too");
+        let state = ActionState::new(config);
+        assert!(state.needs_render());
+        state.set_meter(17);
+        assert!(!state.needs_render());
+    }
+
+    /// The render loop asks for the icon on every frame, so an unchanged file must come from the
+    /// cache, and an edited or deleted one must not.
+    #[test]
+    fn icon_files_are_decoded_once_until_they_change() {
+        let path = std::env::temp_dir().join(format!("deckweaver-icon-{}.png", std::process::id()));
+        let path_str = path.to_str().unwrap();
+        let state = ActionState::new(config());
+        let load = || state.get_cached_icon(None, Some(path_str), 64.0);
+
+        assert!(load().is_none(), "no file yet");
+        std::fs::write(&path, png(8)).unwrap();
+        let first = load().expect("decoded icon");
+        assert_eq!((first.width, first.height), (64, 64));
+        assert!(
+            Arc::ptr_eq(&first, &load().unwrap()),
+            "served from the cache"
+        );
+
+        std::fs::write(&path, png(300)).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &load().unwrap()),
+            "edited file is reloaded"
+        );
+
+        std::fs::write(&path, b"not an image").unwrap();
+        assert!(load().is_none());
+        assert!(
+            matches!(&*state.cached_icon.read(), Some((_, None))),
+            "a broken icon is remembered instead of being decoded every frame"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(load().is_none(), "deleted file drops the icon");
     }
 }

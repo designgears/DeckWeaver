@@ -10,8 +10,8 @@
 //! ```
 
 use deckweaver_core::{
-    load_icon_to_png_bytes, KnobRenderer, RenderParams, SliderRenderer, ENCODER_STRIP_HEIGHT,
-    ENCODER_STRIP_WIDTH, KEYPAD_SIZE,
+    CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, KEYPAD_SIZE, KNOB_ICON_SIZE,
+    KnobRenderer, RenderParams, SliderRenderer, load_icon_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 
@@ -22,8 +22,12 @@ fn main() {
     let height = ENCODER_STRIP_HEIGHT;
     let renderer = KnobRenderer::new(width, height);
 
-    let icon_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/audio-lines.svg");
-    let icon = load_icon_to_png_bytes(icon_path);
+    let icon_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/icons/audio-lines.svg"
+    );
+    let icon =
+        load_icon_to_png_bytes(icon_path).and_then(|png| CachedIcon::decode(&png, KNOB_ICON_SIZE));
     if icon.is_none() {
         eprintln!("warning: could not load {icon_path}, rendering without an icon");
     }
@@ -36,7 +40,7 @@ fn main() {
     let mut sheet = RgbaImage::from_pixel(sheet_w, sheet_h, Rgba([24, 24, 27, 255]));
 
     for (row, (label, params)) in states.iter().enumerate() {
-        let Some((rgba, w, h)) = renderer.render_internal_png(params, icon.clone()) else {
+        let Some((rgba, w, h)) = renderer.render_internal_png(params, icon.as_ref()) else {
             eprintln!("render failed for state {label}");
             continue;
         };

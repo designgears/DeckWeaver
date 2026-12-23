@@ -1,5 +1,6 @@
 use super::common::*;
 use super::theme;
+use crate::action::CachedIcon;
 use tiny_skia::Pixmap;
 
 const LARGE_SYMBOL_RATIO: f32 = 0.5;
@@ -20,100 +21,78 @@ impl ButtonRenderer {
         Self { button_size }
     }
 
+    /// `is_plus` picks the volume symbol; `None` draws a mute toggle instead.
     pub fn render_internal_png(
         &self,
         is_plus: Option<bool>,
-        icon_png: Option<Vec<u8>>,
+        icon: Option<&CachedIcon>,
         is_muted: bool,
         show_overlay: bool,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&self.render_internal(is_plus, icon_png, None, is_muted, show_overlay)?)
-    }
+        let size = self.button_size as f32;
+        let mut pixmap = Pixmap::new(self.button_size, self.button_size)?;
 
-    pub fn render_internal_png_with_cached(
-        &self,
-        is_plus: Option<bool>,
-        cached_icon: Option<&crate::action::CachedIcon>,
-        is_muted: bool,
-        show_overlay: bool,
-    ) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&self.render_internal(is_plus, None, cached_icon, is_muted, show_overlay)?)
+        if let Some(icon) = icon {
+            blit_rgba8(
+                &mut pixmap,
+                &icon.rgba8,
+                ((size - icon.width as f32) / 2.0) as i32,
+                ((size - icon.height as f32) / 2.0) as i32,
+            );
+        }
+
+        if show_overlay {
+            self.draw_overlay(&mut pixmap, size, is_plus, icon.is_some(), is_muted);
+        }
+
+        Some(pixmap_to_rgba(pixmap))
     }
 
     /// Dimmed placeholder with a reason, used instead of the fault cross when an app action simply
     /// has nothing playing to control.
     pub fn render_idle_internal(&self, message: &str) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_idle_pixmap(
+        Some(pixmap_to_rgba(create_idle_pixmap(
             self.button_size,
             self.button_size,
             message,
             theme::LABEL_SIZE,
-        )?)
+        )?))
     }
 
     pub fn render_unavailable_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_unavailable_pixmap(
+        Some(pixmap_to_rgba(create_unavailable_pixmap(
             self.button_size,
             self.button_size,
-        )?)
+        )?))
     }
 
     pub fn render_loading_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        pixmap_to_rgba(&create_filled_pixmap(
+        Some(pixmap_to_rgba(create_filled_pixmap(
             self.button_size,
             self.button_size,
             COLOR_TRANSPARENT,
-        )?)
+        )?))
     }
 
-    fn render_internal(
+    fn draw_overlay(
         &self,
+        pixmap: &mut Pixmap,
+        size: f32,
         is_plus: Option<bool>,
-        icon_png: Option<Vec<u8>>,
-        cached_icon: Option<&crate::action::CachedIcon>,
+        has_icon: bool,
         is_muted: bool,
-        show_overlay: bool,
-    ) -> Option<Pixmap> {
-        let size = self.button_size as f32;
-        let mut pixmap = Pixmap::new(self.button_size, self.button_size)?;
-        fill_background(&mut pixmap, COLOR_TRANSPARENT);
-
-        let has_icon = cached_icon.is_some() || icon_png.is_some();
-
-        if let Some(cached) = cached_icon {
-            self.composite_rgba8(&mut pixmap, &cached.rgba8, cached.width, cached.height);
-        } else if let Some(png_data) = icon_png {
-            self.composite_icon(&mut pixmap, &png_data);
-        }
-
-        if show_overlay {
-            match is_plus {
-                Some(is_plus) => {
-                    let (cx, cy, sym_size, line_width) = self.symbol_layout(size, has_icon);
-                    draw_symbol(
-                        &mut pixmap,
-                        cx,
-                        cy,
-                        sym_size,
-                        line_width,
-                        COLOR_WHITE,
-                        is_plus,
-                    );
-                }
-                None => {
-                    if has_icon {
-                        if is_muted {
-                            self.draw_icon_mute_slash(&mut pixmap, size);
-                        }
-                        self.draw_corner_toggle_hint(&mut pixmap, size);
-                    } else if is_muted {
-                        self.draw_center_mute_slash(&mut pixmap, size);
-                    }
-                }
+    ) {
+        if let Some(is_plus) = is_plus {
+            let (cx, cy, sym_size, line_width) = self.symbol_layout(size, has_icon);
+            draw_symbol(pixmap, cx, cy, sym_size, line_width, COLOR_WHITE, is_plus);
+        } else if has_icon {
+            if is_muted {
+                self.draw_icon_mute_slash(pixmap, size);
             }
+            self.draw_corner_toggle_hint(pixmap, size);
+        } else if is_muted {
+            self.draw_center_mute_slash(pixmap, size);
         }
-
-        Some(pixmap)
     }
 
     fn symbol_layout(&self, size: f32, has_icon: bool) -> (f32, f32, f32, f32) {
@@ -181,25 +160,6 @@ impl ButtonRenderer {
             corner_cy + corner_offset,
             corner_width,
             COLOR_WHITE,
-        );
-    }
-
-    fn composite_icon(&self, pixmap: &mut Pixmap, png_data: &[u8]) {
-        let size = self.button_size as f32;
-        let inset = (size * ICON_INSET_RATIO).max(MIN_CORNER_INSET);
-
-        if let Some((rgba, sw, sh)) = decode_icon(png_data, size - inset * 2.0) {
-            self.composite_rgba8(pixmap, &rgba, sw, sh);
-        }
-    }
-
-    fn composite_rgba8(&self, pixmap: &mut Pixmap, rgba8: &image::RgbaImage, sw: u32, sh: u32) {
-        let size = self.button_size as f32;
-        blit_rgba8(
-            pixmap,
-            rgba8,
-            ((size - sw as f32) / 2.0) as i32,
-            ((size - sh as f32) / 2.0) as i32,
         );
     }
 }

@@ -338,9 +338,9 @@ pub fn create_unavailable_pixmap(width: u32, height: u32) -> Option<Pixmap> {
 }
 
 /// Convert Pixmap to raw RGBA bytes (no PNG encoding - much faster!)
-pub fn pixmap_to_rgba(pixmap: &Pixmap) -> Option<(Vec<u8>, u32, u32)> {
-    let data = pixmap.data();
-    Some((data.to_vec(), pixmap.width(), pixmap.height()))
+pub fn pixmap_to_rgba(pixmap: Pixmap) -> (Vec<u8>, u32, u32) {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    (pixmap.take(), width, height)
 }
 
 pub fn create_filled_pixmap(width: u32, height: u32, color: Rgba) -> Option<Pixmap> {
@@ -478,20 +478,4 @@ pub fn blit_outline(pixmap: &mut Pixmap, mask: &RgbaImage, x: i32, y: i32, spec:
     for (dx, dy) in HALO_DISC {
         blit_alpha_tinted(pixmap, mask, x + dx, y + dy, spec.halo);
     }
-}
-
-/// Aspect-fit `png_data` into a `max_size` box, never upscaling. Returns the decoded RGBA and
-/// its scaled dimensions.
-pub fn decode_icon(png_data: &[u8], max_size: f32) -> Option<(RgbaImage, u32, u32)> {
-    let img = image::load_from_memory(png_data).ok()?;
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    // Not clamped to 1.0, matching `ActionState::get_cached_icon`: a source smaller than the slot
-    // is scaled up here, in a single resample from the original.
-    let scale = (max_size / iw).min(max_size / ih);
-    let (sw, sh) = ((iw * scale) as u32, (ih * scale) as u32);
-
-    let resized = img
-        .resize(sw, sh, image::imageops::FilterType::Triangle)
-        .to_rgba8();
-    Some((resized, sw, sh))
 }
