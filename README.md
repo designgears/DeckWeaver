@@ -2,7 +2,11 @@
 
 # DeckWeaver
 
-DeckWeaver puts your Linux audio on a Stream Deck. Turn a dial to change the volume of a [PipeWeaver](https://github.com/pipeweaver/pipeweaver) channel or a single app, mute with a press, switch headphones with one key, and watch the levels move while you do it. Press another key to save the last 30 seconds you heard, and play it back whenever you like.
+DeckWeaver puts your Linux audio on a Stream Deck:
+
+- **Volume and mute** for every [PipeWeaver](https://github.com/pipeweaver/pipeweaver) channel, or for a single app, with live level meters.
+- **Devices and routes:** swap your speakers for your headset, or send an app to another channel, with one key.
+- **Clips and sounds:** save the last 30 seconds you heard, trim them, and play them back into your call or stream.
 
 It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamController](https://github.com/StreamController/StreamController).
 
@@ -10,26 +14,35 @@ It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamCon
 
 ## Actions
 
+There are 16 actions in four groups:
+
+| Group | What it's for | Needs PipeWeaver |
+|---|---|:---:|
+| [Channels](#channels) | Volume, mute, gain and noise removal of PipeWeaver channels | Yes |
+| [Devices and routes](#devices-and-routes) | Where your sound goes and comes from | Yes |
+| [Apps](#apps) | Volume and mute of one app | No |
+| [Clips and sounds](#clips-and-sounds) | Save what you just heard, and play sounds | No |
+
+**Some things to set up**
+
+- **Swap speakers and headset:** two [Switch Output Device](#switch-devices) keys, one for each.
+- **One dial for whatever you're using:** an [App Volume Dial](#app-volume) set to "Focused application".
+- **A soundboard your friends can hear:** [Play Sound](#play-sound) keys that play into the PipeWeaver channel your call listens to.
+- **Keep the funny moments:** a [Save Audio Clip](#save-audio-clip) key, and a [Browse and Play Clips](#browse-and-play-clips) dial beside it.
+
+### Channels
+
 | Action | Goes on | What it does |
-|:---:|---|---|
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[Channel Volume Dial](#dials) | Dial | Volume, mute and mix of a PipeWeaver device |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="44" alt="" /><br />[Channel Volume or Mute](#volume-and-mute-keys) | Key | Volume up, volume down or mute |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="44" alt="" /><br />[Channel Volume Slider](#sliders) | Two keys | A volume slider across two keys |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="44" alt="" /><br />[Turn Route On or Off](#routes) | Key | Turns the route from a source into a target on or off |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="44" alt="" /><br />[Switch Output / Input Device](#switch-devices) | Key | Moves an output or input to another physical device |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/default.png" width="44" alt="" /><br />[Set Default Device](#default-device) | Key | Makes a device the system's default output or input |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="44" alt="" /><br />[Gain, Noise or Bleep](#filters) | Dial or key | Changes the gain, removes noise, or bleeps |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="44" alt="" /><br />[Send App to Channel](#send-app-to-channel) | Key | Moves the app you're using to a PipeWeaver channel |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A volume dial, key or slider for one app, or for the app you're using |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clip.png" width="44" alt="" /><br />[Save Audio Clip](#save-audio-clip) | Key | Saves the last seconds of what you heard or said |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/sound.png" width="44" alt="" /><br />[Play Sound](#play-sound) | Key | Plays a file, your newest clip or a random sound |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clips.png" width="44" alt="" /><br />[Browse and Play Clips](#browse-and-play-clips) | Dial | Browses your clips and plays them |
+|---|---|---|
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="36" alt="" align="absmiddle" />&nbsp; [Channel Volume Dial](#dials) | Dial | Volume, mute and mix A or B |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="36" alt="" align="absmiddle" />&nbsp; [Channel Volume or Mute](#volume-and-mute-keys) | Key | Volume up, volume down or mute |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="36" alt="" align="absmiddle" />&nbsp; [Channel Volume Slider](#sliders) | Two keys | A volume slider across two keys |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="36" alt="" align="absmiddle" />&nbsp; [Gain or Noise Dial](#filters) | Dial | Gain, or how much noise is removed |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="36" alt="" align="absmiddle" />&nbsp; [Gain, Noise or Bleep](#filters) | Key | Gain up or down, noise removal, or a bleep |
 
-In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. Dials, volume keys and sliders control either kind.
+In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. These actions control either kind, and follow PipeWeaver live: change something there and the deck updates too.
 
-Every action follows PipeWeaver live: change something in PipeWeaver itself and the deck updates too.
-
-### Dials
+#### Dials
 
 <p align="center"><img src="docs/images/dial.png" width="700" alt="The parts of a dial's strip: icon, device name, volume, volume bar, level meter, mute 1 or 2, linked volumes, and mix A or B" /></p>
 
@@ -58,7 +71,7 @@ Press and hold are on the dial; the taps are on the strip above it. "Swapped" is
 - **Mute 1/2** picks which mute the dial works on; it doesn't mute anything by itself. A source has two mutes in PipeWeaver, and each can silence it everywhere or only in the targets you choose there. A target has one mute.
 - **Link volumes** links or unlinks the A and B volumes, so they move together.
 
-### Volume and mute keys
+#### Volume and mute keys
 
 | Up | Down | Own icon |
 |:---:|:---:|:---:|
@@ -70,7 +83,7 @@ Hold an up or down key to keep going. You set how fast it repeats for each key.
 
 On a source, volume keys and sliders work on mix A and Mute 1. Use a dial for mix B and Mute 2.
 
-### Sliders
+#### Sliders
 
 | Vertical | Horizontal |
 |:---:|:---:|
@@ -78,35 +91,7 @@ On a source, volume keys and sliders work on mix A and Mute 1. Use a dial for mi
 
 Put the action on two keys next to each other, choose the same device, and set one key to each half. The top or right key raises the volume and the other lowers it. Hold either to keep going.
 
-### Routes
-
-| On | Off |
-|:---:|:---:|
-| <img src="docs/images/deck/route-on.png" width="110" alt="Voice to Headphones, on" /> | <img src="docs/images/deck/route-off.png" width="110" alt="Voice to Headphones, off" /> |
-
-Sends a source to a target, or stops sending it. For example, you can hear your own microphone in your headphones only when you want to.
-
-### Switch devices
-
-| Output | Input |
-|:---:|:---:|
-| <img src="docs/images/deck/switch-output.png" width="110" alt="Output switch key for Headphones" /> | <img src="docs/images/deck/switch-input.png" width="110" alt="Input switch key for Microphone" /> |
-
-Each key moves a PipeWeaver hardware channel to one physical device and disconnects whatever it was using before. Make one key for your speakers and one for your headset to swap between them.
-
-The device is remembered by name, so the key still works after a reboot or after you plug the device back in.
-
-### Default device
-
-| Not the default | Default output | Default input |
-|:---:|:---:|:---:|
-| <img src="docs/images/deck/default-output.png" width="110" alt="Headphones, not the default output" /> | <img src="docs/images/deck/default-output-on.png" width="110" alt="Music, the default output" /> | <img src="docs/images/deck/default-input.png" width="110" alt="Chat Mic, not the default input" /> |
-
-Apps that don't have a device of their own play into the system's default output and record from its default input. Each key sets one of them, and lights up while its device is the default.
-
-Choose a PipeWeaver channel or a device plugged into the computer. For input, choose a PipeWeaver virtual target, such as a mix for your calls, or a microphone.
-
-### Filters
+#### Filters
 
 > [!NOTE]
 > Filters are new in PipeWeaver and not in a release yet. With 0.1.9 the key says "Update PipeWeaver".
@@ -125,7 +110,45 @@ Choose a PipeWeaver channel or a device plugged into the computer. For input, ch
 
 On a dial, turn to change the amount, and press or tap to switch the filter on or off. If the device doesn't have the filter yet, DeckWeaver adds it.
 
-### Send App to Channel
+### Devices and routes
+
+| Action | Goes on | What it does |
+|---|---|---|
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="36" alt="" align="absmiddle" />&nbsp; [Switch Output Device](#switch-devices) | Key | Moves an output to another speaker or headset |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="36" alt="" align="absmiddle" />&nbsp; [Switch Input Device](#switch-devices) | Key | Moves an input to another microphone |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="36" alt="" align="absmiddle" />&nbsp; [Turn Route On or Off](#routes) | Key | Sends a source to a target, or stops sending it |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/default.png" width="36" alt="" align="absmiddle" />&nbsp; [Set Default Device](#default-device) | Key | Makes a device the system's default output or input |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="36" alt="" align="absmiddle" />&nbsp; [Send App to Channel](#send-app-to-channel) | Key | Moves the app you're using to a channel |
+
+#### Switch devices
+
+| Output | Input |
+|:---:|:---:|
+| <img src="docs/images/deck/switch-output.png" width="110" alt="Output switch key for Headphones" /> | <img src="docs/images/deck/switch-input.png" width="110" alt="Input switch key for Microphone" /> |
+
+Each key moves a PipeWeaver hardware channel to one physical device and disconnects whatever it was using before. Make one key for your speakers and one for your headset to swap between them.
+
+The device is remembered by name, so the key still works after a reboot or after you plug the device back in.
+
+#### Routes
+
+| On | Off |
+|:---:|:---:|
+| <img src="docs/images/deck/route-on.png" width="110" alt="Voice to Headphones, on" /> | <img src="docs/images/deck/route-off.png" width="110" alt="Voice to Headphones, off" /> |
+
+Sends a source to a target, or stops sending it. For example, you can hear your own microphone in your headphones only when you want to.
+
+#### Default device
+
+| Not the default | Default output | Default input |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/default-output.png" width="110" alt="Headphones, not the default output" /> | <img src="docs/images/deck/default-output-on.png" width="110" alt="Music, the default output" /> | <img src="docs/images/deck/default-input.png" width="110" alt="Chat Mic, not the default input" /> |
+
+Apps that don't have a device of their own play into the system's default output and record from its default input. Each key sets one of them, and lights up while its device is the default.
+
+Choose a PipeWeaver channel or a device plugged into the computer. For input, choose a PipeWeaver virtual target, such as a mix for your calls, or a microphone.
+
+#### Send App to Channel
 
 | Send | Already there |
 |:---:|:---:|
@@ -133,15 +156,24 @@ On a dial, turn to change the amount, and press or tap to switch the filter on o
 
 Moves an app to a PipeWeaver channel, such as Music or Chat. It moves the app you're using, or always the same one if you choose it. PipeWeaver remembers the channel, so the app plays there next time too.
 
-### App volume
+### Apps
+
+These control one app instead of a channel. They talk to PipeWire or PulseAudio directly, so they work without PipeWeaver.
+
+| Action | Goes on | What it does |
+|---|---|---|
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="36" alt="" align="absmiddle" />&nbsp; [App Volume Dial](#app-volume) | Dial | Volume and mute, and where the app plays |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="36" alt="" align="absmiddle" />&nbsp; [App Volume or Mute](#app-volume) | Key | Volume up, volume down or mute |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="36" alt="" align="absmiddle" />&nbsp; [App Volume Slider](#app-volume) | Two keys | A volume slider across two keys |
+
+#### App volume
 
 | Dial | Volume | Mute | Slider |
 |:---:|:---:|:---:|:---:|
 | <img src="docs/images/deck/dial-app.png" width="200" alt="App dial for Browser" /> | <img src="docs/images/deck/app-key.png" width="110" alt="App volume up key" /> | <img src="docs/images/deck/app-mute.png" width="110" alt="App mute key" /> | <img src="docs/images/deck/app-slider.png" width="230" alt="App slider across two keys" /> |
 
-App Volume Dial, App Volume or Mute, and App Volume Slider control one app instead of a PipeWeaver device. On the app dial, both a press and a tap mute. The dial also shows where the app is playing.
+On the dial, both a press and a tap mute. The dial also shows where the app is playing.
 
-- **They don't need PipeWeaver.** They talk to PipeWire or PulseAudio directly.
 - **An app is listed while it plays sound.** Once chosen, it stays set when the app closes and works again when it comes back.
 - **Focused application** follows the window you're using, so one dial can control whatever is in front of you.
 
@@ -156,11 +188,21 @@ App Volume Dial, App Volume or Mute, and App Volume Slider control one app inste
 | Other X11 desktops | ✅ |
 | GNOME on Wayland | ❌ |
 
-### Save Audio Clip
+### Clips and sounds
+
+These work without PipeWeaver too.
+
+| Action | Goes on | What it does |
+|---|---|---|
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clip.png" width="36" alt="" align="absmiddle" />&nbsp; [Save Audio Clip](#save-audio-clip) | Key | Saves the last seconds of what you heard or said |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/sound.png" width="36" alt="" align="absmiddle" />&nbsp; [Play Sound](#play-sound) | Key | Plays a file, your newest clip or a random sound |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clips.png" width="36" alt="" align="absmiddle" />&nbsp; [Browse and Play Clips](#browse-and-play-clips) | Dial | Goes through your clips and plays them |
+
+#### Save Audio Clip
 
 | Listening | Saved |
 |:---:|:---:|
-| <img src="docs/images/deck/clip.png" width="110" alt="Save Audio Clip key for Music, with a waveform and 30 seconds ready to save" /> | <img src="docs/images/deck/clip-saved.png" width="110" alt="Save Clip key just after a press" /> |
+| <img src="docs/images/deck/clip.png" width="110" alt="Save Audio Clip key for Music, with a waveform and 30 seconds ready to save" /> | <img src="docs/images/deck/clip-saved.png" width="110" alt="Save Audio Clip key just after a press" /> |
 
 Something good just happened? Press the key, and the seconds before the press become a sound file. The key shows the sound it has right now and how many seconds there are.
 
@@ -170,7 +212,7 @@ Something good just happened? Press the key, and the seconds before the press be
 
 Nothing is written to disk until you press the key. While a Save Audio Clip key is on the deck, DeckWeaver keeps listening, so a microphone shows as in use.
 
-#### Trim before saving
+##### Trim before saving
 
 Choose "Trim first" and a window opens when you press the key. Drag the ends, listen, make it louder or quieter, and save only the good part.
 
@@ -179,7 +221,7 @@ Choose "Trim first" and a window opens when you press the key. Drag the ends, li
   <img src="docs/images/trim-light.png" width="900" alt="The trim window: a waveform with a handle at each end, a play button, a boost slider, and buttons to cancel or save the clip" />
 </picture>
 
-### Play Sound
+#### Play Sound
 
 | Ready | Playing | Random |
 |:---:|:---:|:---:|
@@ -191,15 +233,13 @@ Plays a sound file, the newest clip, or a random sound from a folder. For a file
 - **Play into** a PipeWeaver channel to let your call or stream hear it too, or into any other output.
 - **Formats:** WAV, MP3, FLAC, Ogg, M4A and more. Opus needs FFmpeg installed.
 
-### Browse and Play Clips
+#### Browse and Play Clips
 
 | Choosing | Playing |
 |:---:|:---:|
 | <img src="docs/images/deck/dial-clips.png" width="200" alt="Clips dial on clip 3 of 12, 12 seconds long" /> | <img src="docs/images/deck/dial-clips-playing.png" width="200" alt="Clips dial playing clip 3 of 12" /> |
 
 Turn to go through your clips, newest first. Press or tap to play the one shown, and again to stop.
-
-These three actions don't need PipeWeaver either.
 
 ## Install
 
@@ -356,6 +396,32 @@ StreamController shows the same actions with its own settings rows. A few things
 - **Volume keys and sliders** use a signed volume step from −20 to 20. A positive step makes an up key or the top (or right) half of a slider, and a negative one makes a down key or the other half. On a volume key, `0` makes it a mute key. A gain key works the same way from −12 to 12 dB, where `0` switches it on and off.
 - **Icons** come from StreamController's icon packs or your own image files.
 - **Language** is in the plugin's settings.
+
+**Channel Volume Dial**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/sc-dial-dark.png" />
+  <img src="docs/images/settings/sc-dial-light.png" width="604" alt="Channel Volume Dial settings in StreamController: device, icon, volume step, meters and volume percentage" />
+</picture>
+
+<details>
+<summary><b>More pictures:</b> Save Audio Clip and Play Sound</summary>
+
+**Save Audio Clip**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/sc-clip-dark.png" />
+  <img src="docs/images/settings/sc-clip-light.png" width="604" alt="Save Audio Clip settings in StreamController: what to record, length, save or trim first, folder, boost and icon" />
+</picture>
+
+**Play Sound**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/sc-sound-dark.png" />
+  <img src="docs/images/settings/sc-sound-light.png" width="604" alt="Play Sound settings in StreamController: a file, the part of it to play, what a press does, boost, output and icon" />
+</picture>
+
+</details>
 
 ### Languages
 
