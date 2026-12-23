@@ -1,13 +1,16 @@
 mod actions;
 mod fa_icons;
+mod file_dialog;
 mod key_repeat;
 mod knob_touch;
 mod shared;
+mod trim_window;
 
 use actions::{
-    AppButtonAction, AppKnobAction, AppSliderAction, ButtonAction, Deck, DefaultDeviceAction,
-    FilterAction, FilterKnobAction, KnobAction, PhysicalSourceSwitchAction, RouteToggleAction,
-    SendAppAction, SliderAction, SourceSwitchAction,
+    AppButtonAction, AppKnobAction, AppSliderAction, ButtonAction, ClipAction, ClipsKnobAction,
+    Deck, DefaultDeviceAction, FilterAction, FilterKnobAction, KnobAction,
+    PhysicalSourceSwitchAction, RouteToggleAction, SendAppAction, SliderAction, SoundAction,
+    SourceSwitchAction,
 };
 use openaction::*;
 
@@ -38,6 +41,9 @@ async fn main() -> OpenActionResult<()> {
     register_action(Deck(AppButtonAction)).await;
     register_action(Deck(AppSliderAction)).await;
     register_action(Deck(SendAppAction)).await;
+    register_action(Deck(ClipAction)).await;
+    register_action(Deck(SoundAction)).await;
+    register_action(Deck(ClipsKnobAction)).await;
 
     run(std::env::args().collect()).await
 }

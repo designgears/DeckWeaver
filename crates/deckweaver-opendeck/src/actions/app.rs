@@ -38,7 +38,12 @@ impl DeckAction for AppKnobAction {
 
     /// Rotation always changes volume: the knob step is never 0, so the mute-on-zero convention
     /// of the app button deliberately does not apply here.
-    async fn dial_rotate(&self, settings: &ActionSettings, ticks: i16) -> OpenActionResult<()> {
+    async fn dial_rotate(
+        &self,
+        _instance: &Instance,
+        settings: &ActionSettings,
+        ticks: i16,
+    ) -> OpenActionResult<()> {
         if let Some(device_id) = settings.device_id.as_deref() {
             let step = settings.knob_volume_step() as i16;
             crate::shared::core().set_app_volume_relative(device_id, step.saturating_mul(ticks));

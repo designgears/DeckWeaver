@@ -1,23 +1,31 @@
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use deckweaver_core::{
     ActionConfig, ActionType, ControllerKind, DeckWeaverCore, DeviceType as CoreDeviceType,
-    FOCUSED_DEVICE_ID, FilterKind, Role, action_dimensions, populate_common_fields,
+    FOCUSED_DEVICE_ID, FilterKind, Role, SoundDevice, SoundSettings, action_dimensions,
+    populate_common_fields,
 };
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use once_cell::sync::OnceCell;
 use openaction::{Instance, get_instance};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 static CORE: OnceCell<DeckWeaverCore> = OnceCell::new();
 
+/// Every visible action's settings, for what is changed outside its property inspector.
+static SETTINGS: Mutex<Option<HashMap<String, ActionSettings>>> = Mutex::new(None);
+
 /// The engine, started on first use.
 pub fn core() -> &'static DeckWeaverCore {
     CORE.get_or_init(|| {
         let engine = DeckWeaverCore::new();
+        engine.clips().set_trimmer(crate::trim_window::open);
         engine.start();
         spawn_update_loop();
         engine
@@ -127,6 +135,8 @@ pub struct ActionSettings {
     /// Knob only. When set, a touch-strip tap toggles mute and a dial press cycles the mute
     /// profile (hold toggles the mix), the reverse of the default. `None` means off.
     pub swap_press_and_tap: Option<bool>,
+    /// Clip and sound actions only.
+    pub sound: Option<SoundSettings>,
     /// Set for the renderer by [`ActionSettings::as_switch_key`], never stored.
     #[serde(skip)]
     pub is_switch_key: bool,
@@ -303,6 +313,10 @@ fn build_config(
     config.role = settings.role;
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
+    if matches!(settings.role, Role::Clip | Role::Sound | Role::Clips) {
+        config.sound = Some(Arc::new(settings.sound.clone().unwrap_or_default()));
+    }
+
     if action_type == ActionType::Knob {
         config.apply_knob_settings(
             settings.is_mix_b(),
@@ -415,7 +429,40 @@ pub async fn send_apps(instance: &Instance) -> openaction::OpenActionResult<()> 
     instance.send_to_property_inspector(payload).await
 }
 
+/// Everything that can be recorded or played into, for the clip and sound actions' pickers.
+pub async fn send_sound_devices(instance: &Instance) -> openaction::OpenActionResult<()> {
+    // Asks the sound server and waits for its answer.
+    let (sources, outputs) = tokio::task::spawn_blocking(deckweaver_core::sound_devices)
+        .await
+        .unwrap_or_default();
+    let list = |devices: &[SoundDevice]| -> Vec<serde_json::Value> {
+        let entry = |device: &SoundDevice| json!({"id": device.name, "name": device.label, "isMonitor": device.is_monitor});
+        devices.iter().map(entry).collect()
+    };
+    let payload = json!({
+        "event": "soundDevices",
+        "available": !outputs.is_empty(),
+        "sources": list(&sources),
+        "outputs": list(&outputs),
+    });
+    instance.send_to_property_inspector(payload).await
+}
+
+pub fn remember_settings(instance: &Instance, settings: &ActionSettings) {
+    let mut all = SETTINGS.lock();
+    let all = all.get_or_insert_default();
+    all.insert(instance.instance_id.to_string(), settings.clone());
+}
+
+/// The settings of a visible action as they are now.
+pub fn current_settings(instance_id: &str) -> Option<ActionSettings> {
+    SETTINGS.lock().as_ref()?.get(instance_id).cloned()
+}
+
 pub fn unregister_instance(instance: &Instance) {
+    if let Some(all) = SETTINGS.lock().as_mut() {
+        all.remove(&instance.instance_id.to_string());
+    }
     core().unregister_action(&instance.instance_id.to_string());
 }
 
@@ -426,6 +473,7 @@ pub async fn handle_pi_message(
     match payload.get("event").and_then(|v| v.as_str()) {
         Some("refreshDevices") => send_devices(instance).await,
         Some("refreshApps") => send_apps(instance).await,
+        Some("refreshSoundDevices") => send_sound_devices(instance).await,
         _ => Ok(()),
     }
 }

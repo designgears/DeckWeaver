@@ -2,7 +2,8 @@
 //
 //   initInspector({ picker: "device", step: "key", meters: true })
 //
-//   picker      what the action controls: device, app, output, input, route, default, send or filter
+//   picker      what the action controls: device, app, output, input, route, default, send, filter,
+//               clip (save what was heard), sound (play one) or clips (a dial to choose them)
 //   step        how its volume step works: dial (size only), key (up, down or mute), slider (which
 //               of the two keys this is), or in dB, gain (a key) or gainDial
 //   mix, swap, meters, showVolume   rows that are simply there or not
@@ -23,6 +24,8 @@ const STEPS = {
 };
 const DEFAULT_REPEAT_MS = 400;
 const ICON_LIMIT = 120;
+// Of the clip and sound actions, whose settings are together in `settings.sound`.
+const SOUND_DEFAULTS = { seconds: 30, pick: "file", mode: "stop", gain_db: 0 };
 
 function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent, inInfo, inActionInfo) {
   uuid = inUUID;
@@ -75,6 +78,13 @@ function saveSettings(next) {
   websocket?.send(JSON.stringify({ event: "setSettings", context: uuid, payload: settings }));
 }
 
+function saveSound(next) {
+  saveSettings({ sound: { ...settings.sound, ...next } });
+}
+
+const sendToPlugin = (event) =>
+  websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
+
 const glyph = (paths) =>
   `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 
@@ -98,6 +108,13 @@ const GLYPHS = {
   ),
   input: glyph(
     '<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>',
+  ),
+  file: glyph('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
+  folder: glyph(
+    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/>',
+  ),
+  scissors: glyph(
+    '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.12 8.12 12 12M20 4 8.12 15.88M14.8 14.8 20 20"/>',
   ),
   refresh: glyph(
     '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
@@ -130,6 +147,15 @@ const switchRow = (id, text, key) => `
     <input id="${id}" type="checkbox" role="switch" />
   </label>`;
 
+// Opens a dialog of the plugin's, and says what was chosen there.
+const buttonRow = (id, text, key, icon) => `
+  <div class="field" id="${id}Row">
+    <span class="label" id="${id}Label">${label(text, key)}</span>
+    <button type="button" class="picker-button" id="${id}" aria-labelledby="${id}Label ${id}Name">
+      ${icon}<span class="picker-name" id="${id}Name"></span>
+    </button>
+  </div>`;
+
 // One choice out of a few, as [value, text, glyph].
 const choiceRow = (name, text, options) => `
   <fieldset class="field" id="${name}Row">
@@ -154,9 +180,9 @@ const ICON_ROW = `
       <button type="button" id="clearIcon" class="link">Clear</button>
     </div>
     <div class="icon-picker" id="iconPicker">
-      <button type="button" class="icon-trigger" id="iconTrigger" aria-labelledby="iconLabel iconName" aria-expanded="false">
+      <button type="button" class="picker-button" id="iconTrigger" aria-labelledby="iconLabel iconName" aria-expanded="false">
         <span class="icon-preview" id="iconPreview" aria-hidden="true"></span>
-        <span class="icon-name" id="iconName"></span>
+        <span class="picker-name" id="iconName"></span>
       </button>
       <div class="icon-panel" id="iconPanel" hidden>
         <input type="search" id="iconSearch" placeholder="Search icons…" aria-label="Search icons" autocomplete="off" />
@@ -209,6 +235,52 @@ const PICKER_ROWS = {
       label("PipeWeaver remembers it, so the app plays there next time too.", "ui.channel.hint"),
     ),
   filter: "",
+  clip:
+    selectRow(
+      "soundSource",
+      "Record",
+      "ui.sound_source.title",
+      label("It listens all the time, but keeps nothing until you press the key.", "ui.sound_source.hint"),
+    ) +
+    rangeRow("clipSeconds", "Length", "ui.clip_seconds.title", { min: 5, max: 120, step: 5 }),
+  sound:
+    choiceRow("pick", label("Play", "ui.sound_pick.title"), [
+      ["file", label("A file", "ui.sound_pick.file")],
+      ["newest", label("Newest clip", "ui.sound_pick.newest")],
+      ["random", label("Random", "ui.sound_pick.random")],
+    ]) +
+    buttonRow("chooseFile", "File", "ui.sound_file.title", GLYPHS.file) +
+    buttonRow("trimFile", "Part", "ui.sound_part.title", GLYPHS.scissors),
+  clips: "",
+};
+
+const FOLDER_ROW = buttonRow("chooseFolder", "Folder", "ui.clip_folder.title", GLYPHS.folder);
+const BOOST_ROW = rangeRow("boost", "Boost", "ui.sound_boost.title", { min: -30, max: 30, step: 1 });
+const OUTPUT_ROW = selectRow("soundOutput", "Play into", "ui.sound_output.title");
+
+// What the clip and sound actions do, as opposed to what with.
+const SOUND_ROWS = {
+  clip:
+    choiceRow("trim", label("When pressed", "ui.pressed.title"), [
+      ["save", label("Save", "ui.clip_trim.off")],
+      ["trim", label("Trim first", "ui.clip_trim.on"), GLYPHS.scissors],
+    ]) +
+    FOLDER_ROW +
+    BOOST_ROW,
+  sound:
+    `<div class="field">
+      <label class="label" for="playMode">${label("When pressed", "ui.pressed.title")}</label>
+      <select id="playMode">
+        <option value="stop" data-i18n="ui.play_mode.stop">Play, or stop if it plays</option>
+        <option value="restart" data-i18n="ui.play_mode.restart">Play from the start</option>
+        <option value="overlap" data-i18n="ui.play_mode.overlap">Play on top of itself</option>
+        <option value="loop" data-i18n="ui.play_mode.loop">Repeat until pressed again</option>
+        <option value="hold" data-i18n="ui.play_mode.hold">Play while held</option>
+      </select>
+    </div>` +
+    BOOST_ROW +
+    OUTPUT_ROW,
+  clips: BOOST_ROW + OUTPUT_ROW,
 };
 
 // A dial has nothing to do for a bleep, which is on while a key is held.
@@ -280,7 +352,12 @@ function pageHtml() {
       <button type="button" id="refresh" class="refresh">${GLYPHS.refresh}Refresh</button>
     </header>
     <main>
-      ${card(page.picker === "filter" ? filterRows() : PICKER_ROWS[page.picker], page.mix && mixRow)}
+      ${card(
+        page.picker === "filter" ? filterRows() : PICKER_ROWS[page.picker],
+        page.mix && mixRow,
+        (page.picker === "sound" || page.picker === "clips") && FOLDER_ROW,
+      )}
+      ${card(SOUND_ROWS[page.picker])}
       ${card(
         STEP_CHOICES[page.step],
         stepRows,
@@ -322,7 +399,8 @@ function onChoice(name, handler) {
 }
 
 // The value beside a range and the filled part of its track.
-const rangeUnit = (id) => (id === "holdRepeatMs" ? " ms" : STEPS[page.step].unit);
+const RANGE_UNITS = { holdRepeatMs: " ms", clipSeconds: " s", boost: " dB" };
+const rangeUnit = (id) => RANGE_UNITS[id] || STEPS[page.step].unit;
 
 function showRange(input) {
   byId(`${input.id}Value`).textContent = `${input.value}${rangeUnit(input.id)}`;
@@ -393,15 +471,52 @@ function initInspector(options) {
   onChange("showVolume", (input) => saveSettings({ show_volume: input.checked }));
   onChange("swapPressAndTap", (input) => saveSettings({ swap_press_and_tap: input.checked }));
 
+  if (page.picker in SOUND_ROWS) wireSound();
+
   // Asks the plugin to send the device or app list again.
   byId("refresh").addEventListener("click", () => {
     const events = { app: ["refreshApps"], send: ["refreshDevices", "refreshApps"] };
-    for (const event of events[page.picker] || ["refreshDevices"]) {
-      websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
-    }
+    const sound = page.picker in SOUND_ROWS && ["refreshSoundDevices"];
+    (sound || events[page.picker] || ["refreshDevices"]).forEach(sendToPlugin);
   });
   if (byId("iconPicker")) wireIconPicker();
   populateFromSettings();
+}
+
+function wireSound() {
+  onChange("soundSource", (select) => saveSound({ source: select.value || null }));
+  onChange("soundOutput", (select) => saveSound({ output: select.value || null }));
+  onChange("clipSeconds", (input) => saveSound({ seconds: Number(input.value) }));
+  onChange("boost", (input) => saveSound({ gain_db: Number(input.value) }));
+  onChange("playMode", (select) => saveSound({ mode: select.value }));
+  onChoice("trim", (value) => saveSound({ trim: value === "trim" }));
+  onChoice("pick", (value) => {
+    saveSound({ pick: value });
+    updateVisibility();
+  });
+  // The plugin opens the dialog and stores what is chosen, which arrives as new settings.
+  for (const id of ["chooseFile", "chooseFolder", "trimFile"]) {
+    byId(id)?.addEventListener("click", () => sendToPlugin(id));
+  }
+}
+
+function populateSound() {
+  const sound = { ...SOUND_DEFAULTS, ...settings.sound };
+  setRange("clipSeconds", sound.seconds);
+  setRange("boost", sound.gain_db);
+  setChoice("trim", sound.trim ? "trim" : "save");
+  setChoice("pick", sound.pick);
+  if (byId("playMode")) byId("playMode").value = sound.mode;
+  const name = (id, text) => {
+    if (byId(id)) byId(`${id}Name`).textContent = text;
+  };
+  name("chooseFile", sound.file?.split("/").pop() || "Choose a file…");
+  name("chooseFolder", sound.folder?.replace(/^\/home\/[^/]+(?=\/|$)/, "~") || "~/clips");
+  const time = (seconds) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
+  const { start, end } = sound;
+  const part = `${time(start || 0)} – ${end == null ? "end" : time(end)}`;
+  name("trimFile", start == null && end == null ? "All of it" : part);
+  fillSoundDevices();
 }
 
 // The plugin stores direction and size as one signed step, in which 0 stands for mute.
@@ -433,6 +548,7 @@ function populateFromSettings() {
   check("metersEnabled", settings.meters_enabled !== false);
   check("showVolume", settings.show_volume !== false);
   check("swapPressAndTap", settings.swap_press_and_tap === true);
+  if (page.picker in SOUND_ROWS) populateSound();
   updateVisibility();
   if (byId("iconPicker")) showSelectedIcon();
 }
@@ -449,6 +565,12 @@ function updateVisibility() {
     byId("directionRow").closest(".card").hidden = !isGain;
   }
   if (byId("bleepHint")) byId("bleepHint").hidden = getChoice("filter") !== "bleep";
+  if (page.picker === "sound") {
+    const isFile = getChoice("pick") === "file";
+    byId("chooseFileRow").hidden = !isFile;
+    byId("trimFileRow").hidden = !isFile || !settings.sound?.file;
+    byId("chooseFolderRow").hidden = isFile;
+  }
   if (page.step === "slider") {
     const horizontal = getChoice("orientation") === "horizontal";
     byId("direction-up").textContent = horizontal ? "Right half" : "Top half";
@@ -466,6 +588,11 @@ function handlePluginMessage(payload) {
     handleApps(payload);
   } else if (payload.event === "devices") {
     handleDevices(payload);
+  } else if (payload.event === "soundDevices") {
+    devices = payload;
+    if (payload.available) setStatus("Connected to the sound server", "ok");
+    else setStatus("No sound server available", "error");
+    fillSoundDevices();
   }
 }
 
@@ -570,6 +697,33 @@ function handleDevices(payload) {
     fillDevices("switchDevice", isInput ? sources : targets, settings.device_id);
     fillHardware(isInput ? inputHardware : outputHardware);
   }
+}
+
+function fillSoundDevices() {
+  const { sources = [], outputs = [] } = devices;
+  const fill = (id, first, groups, saved) => {
+    const select = byId(id);
+    if (!select) return;
+    resetSelect(select, first);
+    for (const [title, list] of groups) {
+      if (!list.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = title;
+      select.appendChild(group);
+      for (const device of list) addOption(group, device.id, device.name, device.id === saved);
+    }
+    // One that is gone stays selected.
+    if (saved && select.value !== saved) addOption(select, saved, `${saved} · not connected`, true);
+  };
+  const microphones = sources.filter((device) => !device.isMonitor);
+  const monitors = sources.filter((device) => device.isMonitor);
+  const sound = settings.sound || {};
+  const recorded = [
+    ["What plays into", monitors],
+    ["Inputs", microphones],
+  ];
+  fill("soundSource", "Everything you hear", recorded, sound.source);
+  fill("soundOutput", "Default output", [["Outputs", outputs]], sound.output);
 }
 
 function fillHardware(hardware) {

@@ -7,6 +7,7 @@
 
 mod app;
 mod button;
+mod clip;
 mod default_device;
 mod filter;
 mod knob;
@@ -18,6 +19,7 @@ mod source_switch;
 
 pub use app::{AppButtonAction, AppKnobAction, AppSliderAction};
 pub use button::ButtonAction;
+pub use clip::{ClipAction, ClipsKnobAction, SoundAction};
 pub use default_device::DefaultDeviceAction;
 pub use filter::{FilterAction, FilterKnobAction};
 pub use knob::KnobAction;
@@ -39,6 +41,8 @@ pub enum Inspector {
     /// Applications playing audio.
     Apps,
     AppsAndDevices,
+    /// What can be recorded and played into.
+    SoundDevices,
 }
 
 /// The parts of an action that differ between actions. Gestures default to doing nothing.
@@ -73,7 +77,12 @@ pub trait DeckAction: Send + Sync + 'static {
         Ok(())
     }
 
-    async fn dial_rotate(&self, _settings: &ActionSettings, _ticks: i16) -> OpenActionResult<()> {
+    async fn dial_rotate(
+        &self,
+        _instance: &Instance,
+        _settings: &ActionSettings,
+        _ticks: i16,
+    ) -> OpenActionResult<()> {
         Ok(())
     }
 
@@ -115,6 +124,7 @@ impl<A: DeckAction> Action for Deck<A> {
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
+        shared::remember_settings(instance, settings);
         shared::register_instance(instance, A::ACTION_TYPE, &A::render_settings(settings));
         Ok(())
     }
@@ -137,6 +147,7 @@ impl<A: DeckAction> Action for Deck<A> {
         instance: &Instance,
         settings: &Self::Settings,
     ) -> OpenActionResult<()> {
+        shared::remember_settings(instance, settings);
         shared::update_instance(instance, A::ACTION_TYPE, &A::render_settings(settings));
         Ok(())
     }
@@ -153,6 +164,7 @@ impl<A: DeckAction> Action for Deck<A> {
                 shared::send_devices(instance).await?;
                 shared::send_apps(instance).await
             }
+            Inspector::SoundDevices => shared::send_sound_devices(instance).await,
         }
     }
 
@@ -162,7 +174,13 @@ impl<A: DeckAction> Action for Deck<A> {
         _settings: &Self::Settings,
         payload: &serde_json::Value,
     ) -> OpenActionResult<()> {
-        shared::handle_pi_message(instance, payload).await
+        match payload.get("event").and_then(|event| event.as_str()) {
+            Some("chooseFile") => clip::choose_file::<A>(instance),
+            Some("chooseFolder") => clip::choose_folder::<A>(instance),
+            Some("trimFile") => clip::trim_file::<A>(instance),
+            _ => return shared::handle_pi_message(instance, payload).await,
+        }
+        Ok(())
     }
 
     async fn key_down(
@@ -179,12 +197,12 @@ impl<A: DeckAction> Action for Deck<A> {
 
     async fn dial_rotate(
         &self,
-        _instance: &Instance,
+        instance: &Instance,
         settings: &Self::Settings,
         ticks: i16,
         _pressed: bool,
     ) -> OpenActionResult<()> {
-        self.0.dial_rotate(settings, ticks).await
+        self.0.dial_rotate(instance, settings, ticks).await
     }
 
     async fn dial_down(

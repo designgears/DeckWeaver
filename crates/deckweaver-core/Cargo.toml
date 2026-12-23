@@ -26,5 +26,7 @@ resvg = { workspace = true }
 image = { workspace = true }
 ab_glyph = { workspace = true }
 parking_lot = { workspace = true }
+symphonia = { workspace = true }
+libc = { workspace = true }
 log = { workspace = true }
 tracing = { workspace = true }

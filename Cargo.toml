@@ -34,6 +34,9 @@ resvg = "0.51"
 image = "0.25"
 ab_glyph = "0.2"
 parking_lot = "0.13"
+# everything a sound key may be pointed at; Opus is decoded by ffmpeg where it is installed
+symphonia = { version = "0.6", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+libc = "0.2"
 log = "0.4"
 tracing = { version = "0.1", features = ["log"] }
 

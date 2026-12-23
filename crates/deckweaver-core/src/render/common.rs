@@ -60,6 +60,16 @@ impl Rgba {
         )
     }
 
+    /// This colour, lighter if it is too dark to be told from the track. PipeWeaver accepts any.
+    pub fn lifted(self) -> Self {
+        let missing = 0.2 - self.luminance();
+        if missing > 0.0 {
+            self.blend(theme::TEXT_PRIMARY, missing + 0.15)
+        } else {
+            self
+        }
+    }
+
     /// Text colour that reads on a fill of this colour.
     pub fn content_color(self) -> Self {
         if self.luminance() > 0.5 {
@@ -126,14 +136,7 @@ impl RenderParams {
         } else {
             theme::TARGET_ACCENT
         };
-        let color = self.device_color.map_or(fallback, Rgba::from);
-        // PipeWeaver accepts any colour, including ones that cannot be told from the track.
-        let missing = 0.2 - color.luminance();
-        if missing > 0.0 {
-            color.blend(theme::TEXT_PRIMARY, missing + 0.15)
-        } else {
-            color
-        }
+        self.device_color.map_or(fallback, Rgba::from).lifted()
     }
 
     pub fn filter_kind(&self) -> Option<FilterKind> {

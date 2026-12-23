@@ -95,7 +95,12 @@ impl DeckAction for FilterKnobAction {
         }
     }
 
-    async fn dial_rotate(&self, settings: &ActionSettings, ticks: i16) -> OpenActionResult<()> {
+    async fn dial_rotate(
+        &self,
+        _instance: &Instance,
+        settings: &ActionSettings,
+        ticks: i16,
+    ) -> OpenActionResult<()> {
         if let Some(device_id) = settings.device_id.as_deref() {
             let step = settings.filter_dial_step() as i16;
             let change = FilterChange::Step(step.saturating_mul(ticks).clamp(-100, 100) as i8);

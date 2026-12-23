@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use libpulse_binding::callbacks::ListResult;
 use libpulse_binding::context::{Context, FlagSet as ContextFlagSet, State};
 use libpulse_binding::mainloop::standard::{IterateResult, Mainloop};
+use libpulse_binding::time::MicroSeconds;
 use libpulse_binding::stream::{FlagSet as StreamFlagSet, PeekResult, State as StreamState, Stream};
 use libpulse_binding::volume::{ChannelVolumes, Volume};
 use parking_lot::{Mutex, RwLock};
@@ -504,7 +505,7 @@ fn worker(
     command_rx: Receiver<Command>,
 ) {
     while running.load(Ordering::SeqCst) {
-        match connect() {
+        match connect("DeckWeaver") {
             Some((mainloop, context)) => {
                 available.store(true, Ordering::Relaxed);
                 tracing::info!("connected to PulseAudio");
@@ -526,9 +527,9 @@ fn worker(
 }
 
 /// Bring up a mainloop and context, iterating until the context is ready or fails.
-fn connect() -> Option<(Mainloop, Context)> {
+pub(crate) fn connect(name: &str) -> Option<(Mainloop, Context)> {
     let mut mainloop = Mainloop::new()?;
-    let mut context = Context::new(&mainloop, "DeckWeaver")?;
+    let mut context = Context::new(&mainloop, name)?;
 
     if context
         .connect(None, ContextFlagSet::NOFLAGS, None)
@@ -538,22 +539,94 @@ fn connect() -> Option<(Mainloop, Context)> {
     }
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match mainloop.iterate(false) {
-            IterateResult::Quit(_) | IterateResult::Err(_) => return None,
-            IterateResult::Success(_) => {}
-        }
+    while Instant::now() < deadline {
         match context.get_state() {
             State::Ready => return Some((mainloop, context)),
             State::Failed | State::Terminated => return None,
-            _ => {
-                if Instant::now() > deadline {
-                    return None;
-                }
-                std::thread::sleep(TICK);
-            }
+            _ if !wait(&mut mainloop, TICK) => return None,
+            _ => {}
         }
     }
+    None
+}
+
+/// Handle what the server sends, waiting up to `timeout` for it. False once the connection is gone.
+pub(crate) fn wait(mainloop: &mut Mainloop, timeout: Duration) -> bool {
+    let timeout = MicroSeconds(timeout.as_micros() as u64);
+    mainloop.prepare(Some(timeout)).is_ok() && mainloop.poll().is_ok() && mainloop.dispatch().is_ok()
+}
+
+/// A device of the sound server that can be recorded from or played into.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundDevice {
+    /// What the server knows it by, which is what settings store.
+    pub name: String,
+    pub label: String,
+    /// What an output plays, as opposed to a microphone or line in.
+    pub is_monitor: bool,
+}
+
+/// Every device to record from and every device to play into, PipeWeaver's channels included.
+/// Asks the server, so it takes a few milliseconds. Empty without one.
+pub fn sound_devices() -> (Vec<SoundDevice>, Vec<SoundDevice>) {
+    let Some((mut mainloop, context)) = connect("DeckWeaver") else {
+        return Default::default();
+    };
+    type Collected = (Vec<SoundDevice>, u8);
+    let collect = || Rc::new(RefCell::new(Collected::default()));
+    let (sources, sinks) = (collect(), collect());
+
+    let into = sources.clone();
+    context
+        .introspect()
+        .get_source_info_list(move |result| match result {
+            ListResult::Item(info) => {
+                let name = info.name.as_deref().unwrap_or_default();
+                into.borrow_mut().0.push(SoundDevice {
+                    name: name.to_string(),
+                    label: source_label(name, info.description.as_deref()),
+                    is_monitor: info.monitor_of_sink.is_some(),
+                })
+            }
+            ListResult::End | ListResult::Error => into.borrow_mut().1 = 1,
+        });
+    let into = sinks.clone();
+    context
+        .introspect()
+        .get_sink_info_list(move |result| match result {
+            ListResult::Item(info) => into.borrow_mut().0.push(SoundDevice {
+                name: info.name.as_deref().unwrap_or_default().to_string(),
+                label: sink_display_name(info),
+                is_monitor: false,
+            }),
+            ListResult::End | ListResult::Error => into.borrow_mut().1 = 1,
+        });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (sources.borrow().1, sinks.borrow().1) != (1, 1) && Instant::now() < deadline {
+        if !wait(&mut mainloop, TICK) {
+            break;
+        }
+    }
+    let finish = |list: &RefCell<Collected>| {
+        let mut devices = std::mem::take(&mut list.borrow_mut().0);
+        devices.retain(|device| !device.name.is_empty());
+        devices.sort_by_key(|device| device.label.to_lowercase());
+        devices
+    };
+    (finish(&sources), finish(&sinks))
+}
+
+/// What a recording source is called: the PipeWeaver channel, the output a monitor belongs to, or
+/// the device.
+pub(crate) fn source_label(name: &str, description: Option<&str>) -> String {
+    let plain = name.strip_suffix(".monitor").unwrap_or(name);
+    if let Some(channel) = plain.strip_prefix("pipeweaver_") {
+        return title_case_words(channel);
+    }
+    let description = description.unwrap_or_default();
+    let label = description.strip_prefix("Monitor of ").unwrap_or(description);
+    if label.is_empty() { plain.to_string() } else { label.to_string() }
 }
 
 fn run_session(

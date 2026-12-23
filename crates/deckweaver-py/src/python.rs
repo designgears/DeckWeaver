@@ -3,12 +3,16 @@
 //!
 //! main.py is the only consumer, so this exposes just what it uses; the two change together.
 
+use std::sync::Arc;
+
 use deckweaver_core::{
-    action_dimensions as core_action_dimensions, ActionConfig as CoreActionConfig,
+    CLIP_SECONDS, action_dimensions as core_action_dimensions, ActionConfig as CoreActionConfig,
     ActionType as CoreActionType, ControllerKind, DeckWeaverCore as CoreEngine,
     Device as CoreDevice, DeviceType as CoreDeviceType, FilterChange, FilterKind,
-    HardwareDevice as CoreHardwareDevice, Role, VERSION,
+    HardwareDevice as CoreHardwareDevice, Role, SOUND_EXTENSIONS, SoundDevice, SoundSettings, Trim,
+    TrimCursor, TrimEditor as CoreTrimEditor, TrimKey, TrimRequest, VERSION, folder_path,
 };
+use parking_lot::Mutex;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -192,6 +196,20 @@ impl ActionConfig {
     /// Show a filter of the device instead of its volume: "gain", "noise" or "bleep".
     fn use_filter(&mut self, filter: &str) -> PyResult<()> {
         self.inner.role = Role::Filter(filter_kind(filter)?);
+        Ok(())
+    }
+
+    /// A "clip" key, a "sound" key or a "clips" dial, with its settings as JSON.
+    fn use_sound(&mut self, action: &str, settings: &str) -> PyResult<()> {
+        self.inner.role = match action {
+            "clip" => Role::Clip,
+            "sound" => Role::Sound,
+            "clips" => Role::Clips,
+            _ => return Err(PyValueError::new_err(format!("unknown action {action:?}"))),
+        };
+        let settings: SoundSettings = serde_json::from_str(settings)
+            .map_err(|error| PyValueError::new_err(format!("sound settings: {error}")))?;
+        self.inner.sound = Some(Arc::new(settings));
         Ok(())
     }
 }
@@ -430,19 +448,106 @@ fn hardware_devices(list: Vec<CoreHardwareDevice>) -> Vec<HardwareDevice> {
     list.into_iter().map(HardwareDevice::from_core).collect()
 }
 
+/// The trim window without its window, which is main.py's part. See the core's `TrimEditor`.
+#[pyclass]
+pub struct TrimEditor {
+    inner: Mutex<CoreTrimEditor>,
+}
+
+#[pymethods]
+impl TrimEditor {
+    fn title(&self) -> String {
+        self.inner.lock().title().to_string()
+    }
+
+    fn is_done(&self) -> bool {
+        self.inner.lock().is_done()
+    }
+
+    fn needs_redraw(&self) -> bool {
+        self.inner.lock().needs_redraw()
+    }
+
+    /// The CSS name of the pointer.
+    fn cursor(&self) -> &'static str {
+        match self.inner.lock().cursor() {
+            TrimCursor::Default => "default",
+            TrimCursor::Pointer => "pointer",
+            TrimCursor::Resize => "ew-resize",
+        }
+    }
+
+    fn pointer_down(&self, x: f32, y: f32) {
+        self.inner.lock().pointer_down(x, y);
+    }
+
+    fn pointer_moved(&self, x: f32, y: f32) {
+        self.inner.lock().pointer_moved(x, y);
+    }
+
+    fn pointer_up(&self, x: f32, y: f32) {
+        self.inner.lock().pointer_up(x, y);
+    }
+
+    fn pointer_left(&self) {
+        self.inner.lock().pointer_left();
+    }
+
+    fn scroll(&self, dy: f32, pan: bool) {
+        self.inner.lock().scroll(dy, pan);
+    }
+
+    /// `key` is GDK's name of it. False if it means nothing here.
+    fn key(&self, key: &str, fine: bool) -> bool {
+        let key = match key {
+            "space" => TrimKey::Space,
+            "Return" | "KP_Enter" => TrimKey::Enter,
+            "Escape" => TrimKey::Escape,
+            "Left" => TrimKey::Left,
+            "Right" => TrimKey::Right,
+            "Home" => TrimKey::Home,
+            "End" => TrimKey::End,
+            _ => return false,
+        };
+        self.inner.lock().key(key, fine);
+        true
+    }
+
+    fn cancel(&self) {
+        self.inner.lock().cancel();
+    }
+
+    /// A frame of `width` by `height` pixels as RGBA.
+    fn render<'a>(
+        &self,
+        py: Python<'a>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        dark: bool,
+    ) -> Option<Bound<'a, PyBytes>> {
+        let pixels = self.inner.lock().render(width, height, scale, dark)?;
+        Some(PyBytes::new(py, &pixels))
+    }
+}
+
 /// The engine, exposing only what main.py calls.
 #[pyclass]
 pub struct DeckWeaverCore {
     inner: CoreEngine,
+    /// Trim windows main.py has yet to open.
+    trims: Arc<Mutex<Vec<TrimRequest>>>,
 }
 
 #[pymethods]
 impl DeckWeaverCore {
     #[new]
     fn new() -> Self {
-        Self {
-            inner: CoreEngine::new(),
-        }
+        let inner = CoreEngine::new();
+        let trims = Arc::new(Mutex::new(Vec::new()));
+        let waiting = trims.clone();
+        inner.clips().set_trimmer(move |request| waiting.lock().push(request));
+        Self { inner, trims }
     }
 
     fn start(&self) {
@@ -656,10 +761,70 @@ impl DeckWeaverCore {
             .change_filter(device_id, filter_kind(filter)?, change))
     }
 
+    fn press_sound(&self, config: &ActionConfig) {
+        self.inner.clips().press(&config.inner);
+    }
+
+    fn release_sound(&self, config: &ActionConfig) {
+        self.inner.clips().release(&config.inner);
+    }
+
+    fn turn_clips(&self, config: &ActionConfig, steps: i32) {
+        self.inner.clips().turn(&config.inner, steps);
+    }
+
+    /// What can be recorded and what can be played into, each as (name, label, is_monitor).
+    fn sound_devices(&self, py: Python<'_>) -> (Vec<SoundChoice>, Vec<SoundChoice>) {
+        let list = |devices: Vec<SoundDevice>| -> Vec<SoundChoice> {
+            let choice = |device: SoundDevice| (device.name, device.label, device.is_monitor);
+            devices.into_iter().map(choice).collect()
+        };
+        let (sources, outputs) = py.detach(deckweaver_core::sound_devices);
+        (list(sources), list(outputs))
+    }
+
+    /// The trim windows to open since the last call.
+    fn take_trims(&self) -> Vec<TrimEditor> {
+        let requests = std::mem::take(&mut *self.trims.lock());
+        let editor = |request| TrimEditor {
+            inner: Mutex::new(CoreTrimEditor::new(request)),
+        };
+        requests.into_iter().map(editor).collect()
+    }
+
+    /// Open the trim window on a file. `done(start, end, gain_db)` gets what was chosen, and is
+    /// not called if nothing was.
+    fn trim_file(
+        &self,
+        path: &str,
+        start: Option<f32>,
+        end: Option<f32>,
+        gain_db: f32,
+        done: Py<PyAny>,
+    ) {
+        let trim = Trim {
+            start,
+            end,
+            gain_db,
+        };
+        self.inner.clips().trim_file(folder_path(Some(path)), trim, move |chosen| {
+            Python::attach(|py| {
+                if let Some(chosen) = chosen
+                    && let Err(error) = done.call1(py, (chosen.start, chosen.end, chosen.gain_db))
+                {
+                    error.print(py);
+                }
+            });
+        });
+    }
+
     fn get_action_device_name(&self, action_id: &str) -> Option<String> {
         self.inner.get_action_device_name(action_id)
     }
 }
+
+/// A device to record from or play into: its name, its label and whether it is what an output plays.
+type SoundChoice = (String, String, bool);
 
 #[pyfunction]
 #[pyo3(signature = (action_type, is_encoder=false))]
@@ -681,8 +846,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DeviceColor>()?;
     m.add_class::<DeviceType>()?;
     m.add_class::<HardwareDevice>()?;
+    m.add_class::<TrimEditor>()?;
     m.add_function(wrap_pyfunction!(action_dimensions, m)?)?;
     m.add("VERSION", VERSION)?;
+    m.add("SOUND_EXTENSIONS", SOUND_EXTENSIONS.to_vec())?;
+    m.add("MAX_BOOST_DB", deckweaver_core::MAX_BOOST_DB)?;
+    m.add("CLIP_SECONDS", (*CLIP_SECONDS.start(), *CLIP_SECONDS.end()))?;
+    m.add("TRIM_WINDOW_SIZE", deckweaver_core::WINDOW_SIZE)?;
+    m.add("TRIM_WINDOW_MIN_SIZE", deckweaver_core::MIN_WINDOW_SIZE)?;
     m.add("FOCUSED_DEVICE_ID", deckweaver_core::FOCUSED_DEVICE_ID)?;
     m.add(
         "HARDWARE_DEVICE_PREFIX",

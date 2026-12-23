@@ -19,16 +19,22 @@ import globals as gl
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Adw, GdkPixbuf, GLib, Gtk
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 # Configure logging for Rust before importing the module
 # This routes Rust's tracing::info!, warn!, error! to Python's logging
 logging.getLogger("deckweaver").setLevel(logging.DEBUG)
 
 from .deckweaver import (
+    CLIP_SECONDS,
     FOCUSED_DEVICE_ID,
     HARDWARE_DEVICE_PREFIX,
+    MAX_BOOST_DB,
+    SOUND_EXTENSIONS,
+    TRIM_WINDOW_MIN_SIZE,
+    TRIM_WINDOW_SIZE,
     VERSION,
     DeckWeaverCore,
     ActionConfig,
@@ -65,6 +71,8 @@ def _poll_updates() -> bool:
         return True  # Continue polling
     
     try:
+        for editor in _core.take_trims():
+            TrimWindow(editor).present()
         updates = _core.get_pending_updates()
         for action_id, update_dict in updates.items():
             image_cb, label_cb = _action_callbacks.get(action_id, (None, None))
@@ -110,6 +118,82 @@ def _release_core():
         _core.stop()
         _core = None
     _action_callbacks.clear()
+
+
+class TrimWindow(Gtk.Window):
+    """Shows the core's trim editor, which draws itself and only needs to hear about input."""
+
+    # Pixels a touchpad scrolls for what a wheel does in one notch.
+    PIXELS_PER_NOTCH = 40
+
+    def __init__(self, editor):
+        super().__init__(title=editor.title())
+        self._editor = editor
+        self._drawn: Optional[tuple[int, int, float, bool]] = None
+        self.set_default_size(*TRIM_WINDOW_SIZE)
+
+        self._picture = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=True)
+        self._picture.set_size_request(*TRIM_WINDOW_MIN_SIZE)
+        self.set_child(self._picture)
+        self._picture.add_tick_callback(self._on_tick)
+
+        press = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
+        press.connect("drag-begin", lambda _press, x, y: editor.pointer_down(x, y))
+        press.connect("drag-end", self._on_release)
+        self._picture.add_controller(press)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _motion, x, y: editor.pointer_moved(x, y))
+        motion.connect("leave", lambda _motion: editor.pointer_left())
+        self._picture.add_controller(motion)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self._on_scroll)
+        self._picture.add_controller(scroll)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+        self.connect("close-request", self._on_close)
+
+    def _on_tick(self, picture: Gtk.Picture, _clock) -> bool:
+        if self._editor.is_done():
+            self.destroy()
+            return GLib.SOURCE_REMOVE
+        scale = self.get_surface().get_scale()
+        size = (picture.get_width(), picture.get_height())
+        dark = Adw.StyleManager.get_default().get_dark()
+        # Asked every time, because this is also how the editor notices what goes on.
+        changed = self._editor.needs_redraw()
+        if min(size) > 0 and (changed or self._drawn != (*size, scale, dark)):
+            width, height = (round(length * scale) for length in size)
+            pixels = self._editor.render(width, height, scale, dark)
+            if pixels is not None:
+                picture.set_paintable(
+                    Gdk.MemoryTexture.new(
+                        width, height, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(pixels), width * 4
+                    )
+                )
+            self._drawn = (*size, scale, dark)
+        picture.set_cursor_from_name(self._editor.cursor())
+        return GLib.SOURCE_CONTINUE
+
+    def _on_release(self, press: Gtk.GestureDrag, dx: float, dy: float):
+        _, x, y = press.get_start_point()
+        self._editor.pointer_up(x + dx, y + dy)
+
+    def _on_scroll(self, scroll: Gtk.EventControllerScroll, dx: float, dy: float) -> bool:
+        if scroll.get_unit() == Gdk.ScrollUnit.SURFACE:
+            dx, dy = dx / self.PIXELS_PER_NOTCH, dy / self.PIXELS_PER_NOTCH
+        sideways = abs(dx) > abs(dy)
+        shift = bool(scroll.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)
+        self._editor.scroll(dx if sideways else dy, sideways or shift)
+        return True
+
+    def _on_key(self, _keys, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
+        fine = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        return self._editor.key(Gdk.keyval_name(keyval) or "", fine)
+
+    def _on_close(self, _window) -> bool:
+        self._editor.cancel()
+        return False
 
 
 class DeckWeaver(PluginBase):
@@ -284,6 +368,9 @@ class DeckWeaver(PluginBase):
             ),
             (FilterButtonAction, "FilterButton", "filter", "PipeWeaver Filter", Input.Key),
             (FilterKnobAction, "FilterKnob", "filter_knob", "PipeWeaver Filter Knob", Input.Dial),
+            (ClipButtonAction, "ClipButton", "clip", "Save Clip", Input.Key),
+            (SoundButtonAction, "SoundButton", "sound", "Play Sound", Input.Key),
+            (ClipsKnobAction, "ClipsKnob", "clips_knob", "Clips Knob", Input.Dial),
         ):
             support = {
                 Input.Key: ActionInputSupport.UNSUPPORTED,
@@ -2174,3 +2261,305 @@ class FilterKnobAction(FilterActionMixin, BaseAction):
             self._core.step_filter(self._device_id, -self._volume_step, self._filter)
         elif event in (Input.Dial.Events.SHORT_UP, Input.Dial.Events.SHORT_TOUCH_PRESS):
             self._core.toggle_filter(self._device_id, self._filter)
+
+
+class SoundActionMixin:
+    """What the clip and sound actions share: their settings, which go to the core as they are, and
+    the rows to change them with. They need the sound server, not PipeWeaver."""
+
+    SOUND_ACTION = ""  # What the core calls it; set in subclasses
+
+    def _load_settings(self):
+        super()._load_settings()
+        self._sound: dict[str, Any] = dict(self.get_settings().get("sound") or {})
+
+    def _build_config(self) -> ActionConfig:
+        config = super()._build_config()
+        config.use_sound(self.SOUND_ACTION, json.dumps(self._sound))
+        return config
+
+    def _save_sound(self, **updates):
+        """Store settings of the sound; None takes one back to its default."""
+        sound = {**self._sound, **updates}
+        self._sound = {key: value for key, value in sound.items() if value is not None}
+        self._persist_settings(sound=self._sound)
+        self._update_config()
+
+    def _backend_available(self) -> bool:
+        return self._core.is_pulse_available()
+
+    def _backend_unavailable_title(self) -> str:
+        return "No Sound Server"
+
+    def _backend_unavailable_subtitle(self) -> str:
+        return "Could not reach PulseAudio or PipeWire"
+
+    def get_config_rows(self):
+        self._load_settings()
+        if not self._backend_available():
+            return [self._backend_error_row()]
+        return [*self._sound_rows(), self._build_icon_row()]
+
+    def _sound_rows(self) -> list:
+        raise NotImplementedError
+
+    def _build_sound_choice_row(
+        self, key: str, title: str, choices: list[tuple[str, str]], default: str, subtitle: str = ""
+    ) -> Adw.ActionRow:
+        """One setting out of a few. The default is stored as nothing."""
+        active = self._sound.get(key) or default
+        if active not in dict(choices):
+            choices = [*choices, (active, f"{active} · not connected")]
+        return self._build_choice_row(
+            title,
+            subtitle,
+            choices,
+            active,
+            lambda choice: self._save_sound(**{key: choice if choice != default else None}),
+        )
+
+    def _build_boost_row(self) -> Adw.SpinRow:
+        return self._build_spin_row(
+            -int(MAX_BOOST_DB),
+            int(MAX_BOOST_DB),
+            1,
+            int(self._sound.get("gain_db", 0)),
+            self.plugin_base.lm.get("ui.sound_boost.title", "Boost"),
+            self.plugin_base.lm.get("ui.sound_boost.subtitle", "Decibels"),
+            lambda row, _: self._save_sound(gain_db=int(row.get_value()) or None),
+        )
+
+    def _build_output_row(self) -> Adw.ActionRow:
+        lm = self.plugin_base.lm
+        _, outputs = self._core.sound_devices()
+        default = ("", lm.get("ui.sound_output.default", "Default output"))
+        return self._build_sound_choice_row(
+            "output",
+            lm.get("ui.sound_output.title", "Play into"),
+            [default, *((name, label) for name, label, _ in outputs)],
+            "",
+        )
+
+    def _build_button_row(self, title: str, subtitle: str, icon_name: str, on_clicked):
+        row = Adw.ActionRow()
+        row.set_title(title)
+        row.set_subtitle(subtitle)
+        button = Gtk.Button(icon_name=icon_name, valign=Gtk.Align.CENTER)
+        button.connect("clicked", on_clicked)
+        row.add_suffix(button)
+        row.set_activatable_widget(button)
+        return row
+
+    def _folder_name(self) -> str:
+        home = os.path.expanduser("~")
+        folder = self._sound.get("folder") or "~/clips"
+        return folder.replace(home, "~", 1) if folder.startswith(home) else folder
+
+    def _build_folder_row(self) -> Adw.ActionRow:
+        title = self.plugin_base.lm.get("ui.clip_folder.title", "Folder")
+        self.folder_row = self._build_button_row(
+            title, self._folder_name(), "folder-symbolic", self._on_folder_clicked
+        )
+        return self.folder_row
+
+    def _on_folder_clicked(self, button: Gtk.Button):
+        dialog = Gtk.FileDialog()
+        folder = Gio.File.new_for_path(os.path.expanduser(self._folder_name()))
+        if folder.query_exists():
+            dialog.set_initial_folder(folder)
+
+        def on_chosen(dialog: Gtk.FileDialog, result):
+            try:
+                chosen = dialog.select_folder_finish(result)
+            except GLib.Error:
+                return  # cancelled
+            self._save_sound(folder=chosen.get_path())
+            self.folder_row.set_subtitle(self._folder_name())
+
+        dialog.select_folder(button.get_root(), None, on_chosen)
+
+
+class ClipButtonAction(SoundActionMixin, BaseAction):
+    """Saves what was just heard."""
+
+    ACTION_TYPE = ActionType.button()
+    SOUND_ACTION = "clip"
+
+    def _sound_rows(self) -> list:
+        lm = self.plugin_base.lm
+        sources, _ = self._core.sound_devices()
+        everything = ("", lm.get("ui.sound_source.all", "Everything you hear"))
+        # What plays somewhere first, then the inputs.
+        sources.sort(key=lambda source: not source[2])
+        return [
+            self._build_sound_choice_row(
+                "source",
+                lm.get("ui.sound_source.title", "Record"),
+                [everything, *((name, label) for name, label, _ in sources)],
+                "",
+                lm.get(
+                    "ui.sound_source.hint",
+                    "It listens all the time, but keeps nothing until you press the key.",
+                ),
+            ),
+            self._build_spin_row(
+                *CLIP_SECONDS,
+                5,
+                self._sound.get("seconds", 30),
+                lm.get("ui.clip_seconds.title", "Length"),
+                lm.get("ui.clip_seconds.subtitle", "Seconds"),
+                lambda row, _: self._save_sound(seconds=int(row.get_value())),
+            ),
+            self._build_choice_row(
+                lm.get("ui.pressed.title", "When pressed"),
+                "",
+                [
+                    ("save", lm.get("ui.clip_trim.off", "Save")),
+                    ("trim", lm.get("ui.clip_trim.on", "Trim first")),
+                ],
+                "trim" if self._sound.get("trim") else "save",
+                lambda choice: self._save_sound(trim=True if choice == "trim" else None),
+            ),
+            self._build_folder_row(),
+            self._build_boost_row(),
+        ]
+
+    def event_callback(self, event: Any, data: Any):
+        # On the way down: the clip ends at the press, not when the finger is off the key again.
+        if event == Input.Key.Events.DOWN:
+            self._core.press_sound(self._build_config())
+
+
+class SoundButtonAction(SoundActionMixin, BaseAction):
+    """Plays a file, the newest clip or a random one."""
+
+    ACTION_TYPE = ActionType.button()
+    SOUND_ACTION = "sound"
+    PICKS = (("file", "A file"), ("newest", "Newest clip"), ("random", "Random"))
+    MODES = (
+        ("stop", "Play, or stop if it plays"),
+        ("restart", "Play from the start"),
+        ("overlap", "Play on top of itself"),
+        ("loop", "Repeat until pressed again"),
+        ("hold", "Play while held"),
+    )
+
+    def _sound_rows(self) -> list:
+        lm = self.plugin_base.lm
+        picks = [(pick, lm.get(f"ui.sound_pick.{pick}", text)) for pick, text in self.PICKS]
+        modes = [(mode, lm.get(f"ui.play_mode.{mode}", text)) for mode, text in self.MODES]
+        self.file_row = self._build_button_row(
+            lm.get("ui.sound_file.title", "File"), "", "document-open-symbolic", self._on_file_clicked
+        )
+        self.part_row = self._build_button_row(
+            lm.get("ui.sound_part.title", "Part"), "", "edit-cut-symbolic", self._on_part_clicked
+        )
+        pick_row = self._build_choice_row(
+            lm.get("ui.sound_pick.title", "Play"),
+            "",
+            picks,
+            self._sound.get("pick") or "file",
+            self._on_pick_changed,
+        )
+        self.boost_row = self._build_boost_row()
+        rows = [
+            pick_row,
+            self.file_row,
+            self.part_row,
+            self._build_folder_row(),
+            self._build_sound_choice_row(
+                "mode", lm.get("ui.pressed.title", "When pressed"), modes, "stop"
+            ),
+            self.boost_row,
+            self._build_output_row(),
+        ]
+        self._show_sound()
+        return rows
+
+    def _show_sound(self):
+        """Bring the rows about the sound up to date."""
+        lm = self.plugin_base.lm
+        file = self._sound.get("file")
+        is_file = self._sound.get("pick", "file") == "file"
+        nothing = lm.get("ui.sound_file.none", "No file selected")
+        self.file_row.set_subtitle(os.path.basename(file) if file else nothing)
+        self.file_row.set_visible(is_file)
+        self.part_row.set_visible(is_file and bool(file))
+        self.folder_row.set_visible(not is_file)
+        start, end = self._sound.get("start"), self._sound.get("end")
+        part = lm.get("ui.sound_part.all", "All of it")
+        if start is not None or end is not None:
+            until = f"{end:.1f} s" if end is not None else "end"
+            part = f"{start or 0:.1f} s – {until}"
+        self.part_row.set_subtitle(part)
+
+    def _on_pick_changed(self, pick: str):
+        self._save_sound(pick=pick)
+        self._show_sound()
+
+    def _on_file_clicked(self, button: Gtk.Button):
+        sounds = Gtk.FileFilter(name="Sounds")
+        for extension in SOUND_EXTENSIONS:
+            sounds.add_suffix(extension)
+        dialog = Gtk.FileDialog(default_filter=sounds)
+        file = self._sound.get("file")
+        folder = os.path.dirname(file) if file else os.path.expanduser("~/clips")
+        if os.path.isdir(folder):
+            dialog.set_initial_folder(Gio.File.new_for_path(folder))
+
+        def on_chosen(dialog: Gtk.FileDialog, result):
+            try:
+                chosen = dialog.open_finish(result)
+            except GLib.Error:
+                return  # cancelled
+            # The part belonged to the file before.
+            self._save_sound(file=chosen.get_path(), start=None, end=None)
+            self._show_sound()
+
+        dialog.open(button.get_root(), None, on_chosen)
+
+    def _on_part_clicked(self, _button: Gtk.Button):
+        file = self._sound.get("file")
+        if not file:
+            return
+
+        def on_done(start: Optional[float], end: Optional[float], gain_db: float):
+            # Another file may have been chosen while the window was open.
+            if self._sound.get("file") != file:
+                return
+            self._save_sound(start=start, end=end)
+            self.boost_row.set_value(round(gain_db))  # which stores it
+            self._show_sound()
+
+        self._core.trim_file(
+            file,
+            self._sound.get("start"),
+            self._sound.get("end"),
+            self._sound.get("gain_db", 0),
+            on_done,
+        )
+
+    def event_callback(self, event: Any, data: Any):
+        if event == Input.Key.Events.DOWN:
+            self._core.press_sound(self._build_config())
+        elif event in (Input.Key.Events.UP, getattr(Input.Key.Events, "HOLD_STOP", None)):
+            self._core.release_sound(self._build_config())
+
+
+class ClipsKnobAction(SoundActionMixin, BaseAction):
+    """Turn to choose a clip, press or tap to play it."""
+
+    ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
+    SOUND_ACTION = "clips"
+
+    def _sound_rows(self) -> list:
+        return [self._build_folder_row(), self._build_boost_row(), self._build_output_row()]
+
+    def event_callback(self, event: Any, data: Any):
+        if event == Input.Dial.Events.TURN_CW:
+            self._core.turn_clips(self._build_config(), 1)
+        elif event == Input.Dial.Events.TURN_CCW:
+            self._core.turn_clips(self._build_config(), -1)
+        elif event in (Input.Dial.Events.SHORT_UP, Input.Dial.Events.SHORT_TOUCH_PRESS):
+            self._core.press_sound(self._build_config())

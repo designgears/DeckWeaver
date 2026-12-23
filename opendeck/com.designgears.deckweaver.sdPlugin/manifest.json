@@ -164,6 +164,43 @@
       "Tooltip": "Move the app in use to a PipeWeaver channel",
       "UUID": "com.designgears.deckweaver.sendapp",
       "PropertyInspectorPath": "propertyInspector/sendApp.html"
+    },
+    {
+      "Icon": "icons/clip",
+      "Name": "Save Clip",
+      "States": [{ "Image": "actionDefaultImage" }],
+      "Controllers": ["Keypad"],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Save the last seconds of what was heard",
+      "UUID": "com.designgears.deckweaver.clip",
+      "PropertyInspectorPath": "propertyInspector/clip.html"
+    },
+    {
+      "Icon": "icons/sound",
+      "Name": "Play Sound",
+      "States": [{ "Image": "actionDefaultImage" }],
+      "Controllers": ["Keypad"],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Play a file, the newest clip or a random one",
+      "UUID": "com.designgears.deckweaver.sound",
+      "PropertyInspectorPath": "propertyInspector/sound.html"
+    },
+    {
+      "Icon": "icons/clips",
+      "Name": "Clips Knob",
+      "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
+      "Controllers": ["Encoder"],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Choose and play saved clips with a dial",
+      "UUID": "com.designgears.deckweaver.clips",
+      "PropertyInspectorPath": "propertyInspector/clips.html",
+      "Encoder": {
+        "layout": "layouts/deckweaver.json",
+        "TriggerDescription": {
+          "Rotate": "Choose a Clip",
+          "Push": "Play or Stop"
+        }
+      }
     }
   ]
 }

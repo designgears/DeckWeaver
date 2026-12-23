@@ -18,7 +18,12 @@ impl DeckAction for KnobAction {
         settings.with_volume_step(settings.knob_volume_step())
     }
 
-    async fn dial_rotate(&self, settings: &ActionSettings, ticks: i16) -> OpenActionResult<()> {
+    async fn dial_rotate(
+        &self,
+        _instance: &Instance,
+        settings: &ActionSettings,
+        ticks: i16,
+    ) -> OpenActionResult<()> {
         let Some(device_id) = settings.device_id.as_deref() else {
             return Ok(());
         };

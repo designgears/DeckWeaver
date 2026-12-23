@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/images/deck.png" width="856" alt="DeckWeaver on a Stream Deck+: a volume slider, volume, mute, route and switch keys, and four dials with volume bars and level meters" /></p>
+<p align="center"><img src="docs/images/deck.png" width="856" alt="DeckWeaver on a Stream Deck+: a volume slider, volume, mute and route keys, a key that saves clips and one that plays a sound, and four dials with volume bars and level meters" /></p>
 
 # DeckWeaver
 
-DeckWeaver puts your Linux audio on a Stream Deck. Turn a dial to change the volume of a [PipeWeaver](https://github.com/pipeweaver/pipeweaver) channel or a single app, mute with a press, switch headphones with one key, and watch the levels move while you do it.
+DeckWeaver puts your Linux audio on a Stream Deck. Turn a dial to change the volume of a [PipeWeaver](https://github.com/pipeweaver/pipeweaver) channel or a single app, mute with a press, switch headphones with one key, and watch the levels move while you do it. Press another key to save the last 30 seconds you heard, and play it back whenever you like.
 
 It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamController](https://github.com/StreamController/StreamController).
 
@@ -21,6 +21,9 @@ It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamCon
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="44" alt="" /><br />[Filter](#filters) | Dial or key | Changes the gain, removes noise, or bleeps |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="44" alt="" /><br />[Send App](#send-app) | Key | Moves the app you're using to a PipeWeaver channel |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A knob, volume key or slider for one app, or for the app you're using |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clip.png" width="44" alt="" /><br />[Save Clip](#save-clip) | Key | Saves the last seconds of what you heard or said |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/sound.png" width="44" alt="" /><br />[Play Sound](#play-sound) | Key | Plays a file, your newest clip or a random sound |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clips.png" width="44" alt="" /><br />[Clips Knob](#clips-knob) | Dial | Browses your clips and plays them |
 
 In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. Dials, volume keys and sliders control either kind.
 
@@ -153,13 +156,58 @@ App Volume Knob, App Volume and App Volume Slider control one app instead of a P
 | Other X11 desktops | ✅ |
 | GNOME on Wayland | ❌ |
 
+### Save Clip
+
+| Listening | Saved |
+|:---:|:---:|
+| <img src="docs/images/deck/clip.png" width="110" alt="Save Clip key for Music, with a waveform and 30 seconds ready to save" /> | <img src="docs/images/deck/clip-saved.png" width="110" alt="Save Clip key just after a press" /> |
+
+Something good just happened? Press the key, and the seconds before the press become a sound file. The key shows the sound it has right now and how many seconds there are.
+
+- **Record** everything you hear, one PipeWeaver channel or target, or a microphone.
+- **Keep** between 5 seconds and 2 minutes. Silence at the start and end is cut off.
+- **Find it** in `~/clips`, in a folder named after what you recorded. `latest.wav` there is always the newest one.
+
+Nothing is written to disk until you press the key. While a Save Clip key is on the deck, DeckWeaver keeps listening, so a microphone shows as in use.
+
+#### Trim before saving
+
+Choose "Trim first" and a window opens when you press the key. Drag the ends, listen, make it louder or quieter, and save only the good part.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/trim-dark.png" />
+  <img src="docs/images/trim-light.png" width="900" alt="The trim window: a waveform with a handle at each end, a play button, a boost slider, and buttons to cancel or save the clip" />
+</picture>
+
+### Play Sound
+
+| Ready | Playing | Random |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/sound.png" width="110" alt="Play Sound key for an air horn, 3 seconds long" /> | <img src="docs/images/deck/sound-playing.png" width="110" alt="Play Sound key while it plays, with 2 seconds left" /> | <img src="docs/images/deck/sound-random.png" width="110" alt="Play Sound key for a folder of 14 sounds" /> |
+
+Plays a sound file, the newest clip, or a random sound from a folder. For a file, you can choose which part of it to play in the same trim window.
+
+- **Press** to play and press again to stop. The key can also start over, play on top of itself, repeat, or play only while you hold it.
+- **Play into** a PipeWeaver channel to let your call or stream hear it too, or into any other output.
+- **Formats:** WAV, MP3, FLAC, Ogg, M4A and more. Opus needs FFmpeg installed.
+
+### Clips Knob
+
+| Choosing | Playing |
+|:---:|:---:|
+| <img src="docs/images/deck/dial-clips.png" width="200" alt="Clips dial on clip 3 of 12, 12 seconds long" /> | <img src="docs/images/deck/dial-clips-playing.png" width="200" alt="Clips dial playing clip 3 of 12" /> |
+
+Turn to go through your clips, newest first. Press or tap to play the one shown, and again to stop.
+
+These three actions don't need PipeWeaver either.
+
 ## Install
 
 You need:
 
 - Linux. The downloads are for x86-64; on ARM64, [build from source](#build-from-source).
 - OpenDeck, or StreamController 1.5.0-beta.12 or later.
-- [PipeWeaver](https://github.com/pipeweaver/pipeweaver) running on the same computer, on its usual port (14565). Only the app actions work without it.
+- [PipeWeaver](https://github.com/pipeweaver/pipeweaver) running on the same computer, on its usual port (14565). Only the app and clip actions work without it.
 - A Stream Deck. Dial actions need a model with dials, such as the Stream Deck+.
 
 ### OpenDeck
@@ -194,6 +242,11 @@ You need:
 | Icon | All but sliders | Your own icon instead of the standard one |
 | Volume percentage | Knobs | Shows or hides the number |
 | Level meter | Knobs, sliders | Shows or hides the meter |
+| Record, length | Save Clip | What to listen to, and how much of it to keep |
+| Folder | Save Clip, Play Sound, Clips Knob | Where the clips or sounds are |
+| When pressed | Save Clip, Play Sound | Save or trim first; stop, start over, play on top, repeat or hold |
+| Boost | Save Clip, Play Sound, Clips Knob | Makes the sound up to 30 dB louder or quieter |
+| Play into | Play Sound, Clips Knob | The output to play the sound on |
 | Swap press and tap | Knob | Changes the [gestures](#dials) (OpenDeck only) |
 
 ### In OpenDeck
@@ -266,6 +319,27 @@ The settings follow OpenDeck's language and your light or dark theme.
   <img src="docs/images/settings/app-light.png" width="900" alt="App Volume Knob settings: application set to the focused application, volume step, icon, volume percentage and level meter" />
 </picture>
 
+**Save Clip**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/clip-dark.png" />
+  <img src="docs/images/settings/clip-light.png" width="900" alt="Save Clip settings: what to record, length, save or trim first, folder, boost and icon" />
+</picture>
+
+**Play Sound**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/sound-dark.png" />
+  <img src="docs/images/settings/sound-light.png" width="900" alt="Play Sound settings: a file, the newest clip or a random one, the file, the part of it to play, what a press does, boost, output and icon" />
+</picture>
+
+**Clips Knob**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/clips-dark.png" />
+  <img src="docs/images/settings/clips-light.png" width="900" alt="Clips Knob settings: folder, boost, output and icon" />
+</picture>
+
 **Icon picker**, with more than 2,000 [Font Awesome](https://fontawesome.com) icons to search
 
 <picture>
@@ -298,7 +372,7 @@ When an action has nothing to control, it says why:
 | <img src="docs/images/deck/notice-missing.png" width="110" alt="Device not found" /> | The chosen device isn't in PipeWeaver any more | Choose another device in the settings |
 | <img src="docs/images/deck/notice-silent.png" width="110" alt="No sound playing" /> | The chosen or focused app isn't playing anything | Nothing: the controls come back when it plays |
 
-A filter shows "Update PipeWeaver" if your PipeWeaver has no filters, and Send App shows "Channel not found" if its channel is gone. App actions show "No audio server" if PipeWire or PulseAudio can't be reached.
+A filter shows "Update PipeWeaver" if your PipeWeaver has no filters, and Send App shows "Channel not found" if its channel is gone. App actions show "No audio server" if PipeWire or PulseAudio can't be reached. Save Clip shows "Nothing to record" while it can't listen to what you chose.
 
 When you [open an issue](https://github.com/designgears/DeckWeaver/issues), include DeckWeaver's log from OpenDeck, after checking it for anything private. It's in this folder, in the file that starts with `com.designgears.deckweaver`:
 
@@ -329,7 +403,7 @@ Both plugins share one Rust core, so they behave and look the same.
 
 | Part | What it is |
 |---|---|
-| [Core](crates/deckweaver-core) | Talks to PipeWeaver and PipeWire/PulseAudio, follows the focused window, and draws every image |
+| [Core](crates/deckweaver-core) | Talks to PipeWeaver and PipeWire/PulseAudio, follows the focused window, draws every image, and records and plays clips |
 | [OpenDeck plugin](crates/deckweaver-opendeck) | A native program |
 | [OpenDeck files](opendeck) | The plugin's manifest, icons and settings pages |
 | [Python bindings](crates/deckweaver-py) | The core for StreamController, for any Python from 3.11 |
