@@ -13,7 +13,7 @@ use pyo3::basic::CompareOp;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionType {
     Knob,
@@ -85,7 +85,7 @@ impl From<CoreActionType> for ActionType {
 
 /// A render/behaviour config for one action. Wraps the core config directly, so a field added to
 /// the core needs no copying here; Python only gets setters for the fields main.py fills in.
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone)]
 pub struct ActionConfig {
     inner: CoreActionConfig,
@@ -178,7 +178,7 @@ impl ActionConfig {
     }
 }
 
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceType {
     Source,

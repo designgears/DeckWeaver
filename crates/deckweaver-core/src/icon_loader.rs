@@ -43,8 +43,7 @@ fn load_icon_inner(path: &str, upscale_small: bool) -> Option<Vec<u8>> {
 }
 
 pub fn svg_data_to_png_bytes(svg_data: &[u8]) -> Option<Vec<u8>> {
-    let opt = usvg::Options::default();
-    let tree = match usvg::Tree::from_data(svg_data, &opt) {
+    let tree = match usvg::Tree::from_data(svg_data, &Default::default(), &Default::default()) {
         Ok(tree) => tree,
         Err(e) => {
             tracing::warn!("Failed to parse SVG data: {}", e);

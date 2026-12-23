@@ -256,19 +256,14 @@ async fn serve(state: Arc<FocusState>) {
     };
 
     let connection = match zbus::connection::Builder::session()
-        .and_then(|b| b.name(BUS_NAME))
-        .and_then(|b| b.serve_at(OBJECT_PATH, service))
-        .map(|b| b.build())
+        .name(BUS_NAME)
+        .serve_at(OBJECT_PATH, service)
+        .build()
+        .await
     {
-        Ok(build) => match build.await {
-            Ok(connection) => connection,
-            Err(err) => {
-                tracing::warn!("focus tracker could not take {BUS_NAME}: {err}");
-                return;
-            }
-        },
+        Ok(connection) => connection,
         Err(err) => {
-            tracing::warn!("focus tracker D-Bus setup failed: {err}");
+            tracing::warn!("focus tracker could not set up {BUS_NAME} on D-Bus: {err}");
             return;
         }
     };

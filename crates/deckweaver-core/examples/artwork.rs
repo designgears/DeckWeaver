@@ -245,17 +245,22 @@ fn tile(root: &str, name: &str, frames: Vec<Frame>, stacked: bool) {
 
 fn render_svg(root: &str, name: &str, scale: f32, out: &str) {
     let dir = format!("{root}/store/artwork");
-    let mut options = usvg::Options {
+    let options = usvg::Options {
         resources_dir: Some(dir.clone().into()),
         ..Default::default()
     };
+    let mut fonts = usvg::fontdb::Database::new();
     for weight in ["SemiBold", "Bold"] {
         let font = format!("{root}/crates/deckweaver-core/assets/fonts/Inter-{weight}.ttf");
-        let fonts = options.fontdb_mut();
         fonts.load_font_file(font).expect("bundled Inter");
     }
+    let fonts = usvg::FontdbResolver::new(|| fonts);
+    let resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..Default::default()
+    };
     let svg = std::fs::read_to_string(format!("{dir}/{name}.svg")).expect("read SVG");
-    let tree = usvg::Tree::from_str(&svg, &options).expect("valid SVG");
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).expect("valid SVG");
     let size = tree.size().to_int_size().scale_by(scale).expect("size");
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).expect("size");
     let transform = tiny_skia::Transform::from_scale(scale, scale);

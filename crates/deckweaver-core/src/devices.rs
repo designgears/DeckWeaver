@@ -1,6 +1,7 @@
-use pipeweaver_ipc::commands::{AudioConfiguration, PhysicalDevice as PipeweaverPhysicalDevice};
+use enum_map::EnumMap;
+use pipeweaver_ipc::commands::PhysicalDevice as PipeweaverPhysicalDevice;
 use pipeweaver_profile::{
-    Devices, PhysicalDeviceDescriptor, PhysicalSourceDevice, PhysicalTargetDevice,
+    Devices, PhysicalDeviceDescriptor, PhysicalSourceDevice, PhysicalTargetDevice, Profile,
     VirtualSourceDevice, VirtualTargetDevice,
 };
 use pipeweaver_shared::{DeviceType as PipeweaverDeviceType, Mix, MuteTarget};
@@ -107,10 +108,20 @@ pub struct HardwareDevice {
     pub attachment_index: Option<usize>,
 }
 
+/// The parts of PipeWeaver's `AudioConfiguration` that are used here.
+///
+/// PipeWeaver's own type requires every field it knows, so reading a status with it only works when
+/// the daemon is at least as new as the crate: one field added there and no device would load.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Audio {
+    pub profile: Profile,
+    pub devices: EnumMap<PipeweaverDeviceType, Vec<PipeweaverPhysicalDevice>>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
-    pub audio: AudioConfiguration,
+    pub audio: Audio,
     /// Every device by id, converted once when the status arrives. An id can name both a source
     /// and a target.
     #[serde(skip)]

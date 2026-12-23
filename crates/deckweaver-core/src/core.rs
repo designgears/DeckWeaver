@@ -7,6 +7,8 @@ use crate::render::{
 };
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
+use pipeweaver_ipc::commands::{APICommand, DaemonRequest, WebsocketRequest};
+use pipeweaver_shared::{Mix, MuteState, MuteTarget};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -16,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+use ulid::Ulid;
 
 const RENDER_INTERVAL: Duration = Duration::from_micros(33333);
 const DEFAULT_HOST: &str = "localhost";
@@ -728,6 +731,12 @@ fn spawn_async(
         .expect("Failed to spawn worker thread")
 }
 
+fn request_message(id: u64, data: DaemonRequest) -> Message {
+    let request = serde_json::to_string(&WebsocketRequest { id, data })
+        .expect("PipeWeaver's requests hold nothing JSON can't express");
+    Message::text(request)
+}
+
 /// Mirror PipeWeaver's status and send it commands until the connection ends.
 async fn run_websocket_session(
     ws: WebSocket,
@@ -742,11 +751,10 @@ async fn run_websocket_session(
 
     loop {
         if std::mem::take(&mut needs_status) {
-            let request = serde_json::json!({ "id": next_id, "data": "GetStatus" });
-            next_id += 1;
             write
-                .send(Message::Text(request.to_string().into()))
+                .send(request_message(next_id, DaemonRequest::GetStatus))
                 .await?;
+            next_id += 1;
         }
 
         tokio::select! {
@@ -760,10 +768,11 @@ async fn run_websocket_session(
             },
             // The sender lives in the core until this session is over, so `None` is not expected.
             Some(cmd) = commands.recv() => {
-                if let Some(data) = build_command(status, &mut sent_volumes, cmd) {
-                    let request = serde_json::json!({ "id": next_id, "data": data });
+                if let Some(command) = build_command(status, &mut sent_volumes, cmd) {
+                    write
+                        .send(request_message(next_id, DaemonRequest::Pipewire(command)))
+                        .await?;
                     next_id += 1;
-                    write.send(Message::Text(request.to_string().into())).await?;
                 }
             }
         }
@@ -1239,24 +1248,49 @@ fn typed_device(
         .get_device(device_id, Some(device_type))
 }
 
-/// Mix A volume for a source, the only volume for a target.
-fn set_volume_json(device_type: DeviceType, device_id: String, volume: u8) -> Value {
-    match device_type {
-        DeviceType::Source => {
-            serde_json::json!({"Pipewire": {"SetSourceVolume": [device_id, "A", volume]}})
-        }
-        DeviceType::Target => {
-            serde_json::json!({"Pipewire": {"SetTargetVolume": [device_id, volume]}})
-        }
+fn mix(mix_b: bool) -> Mix {
+    if mix_b { Mix::B } else { Mix::A }
+}
+
+fn mute_state(muted: bool) -> MuteState {
+    if muted {
+        MuteState::Muted
+    } else {
+        MuteState::Unmuted
     }
 }
 
-/// The request body for a command, or `None` when the device it names is not known.
+/// Mute 1 (`mute_b` false) or Mute 2 of a source.
+fn source_mute(source: Ulid, mute_b: bool, muted: bool) -> APICommand {
+    let target = if mute_b {
+        MuteTarget::TargetB
+    } else {
+        MuteTarget::TargetA
+    };
+    if muted {
+        APICommand::AddSourceMuteTarget(source, target)
+    } else {
+        APICommand::DelSourceMuteTarget(source, target)
+    }
+}
+
+/// Mix A volume for a source, the only volume for a target.
+fn set_volume_command(device_type: DeviceType, device_id: &str, volume: u8) -> Option<APICommand> {
+    let id = device_id.parse().ok()?;
+    Some(match device_type {
+        DeviceType::Source => APICommand::SetSourceVolume(id, Mix::A, volume),
+        DeviceType::Target => APICommand::SetTargetVolume(id, volume),
+    })
+}
+
+/// PipeWeaver's form of a command, or `None` when the device it names is not known.
+///
+/// These are PipeWeaver's own types, so a command it renames or drops fails the build here.
 fn build_command(
     status: &RwLock<Option<Status>>,
     sent_volumes: &mut SentVolumes,
     cmd: Command,
-) -> Option<Value> {
+) -> Option<APICommand> {
     Some(match cmd {
         Command::SetVolume {
             device_id,
@@ -1265,7 +1299,7 @@ fn build_command(
         } => {
             let device = lookup_device(status, &device_id, device_type)?;
             sent_volumes.set(&device_id, false, volume);
-            set_volume_json(device.device_type, device_id, volume)
+            set_volume_command(device.device_type, &device_id, volume)?
         }
         Command::SetVolumeRelative {
             device_id,
@@ -1274,25 +1308,17 @@ fn build_command(
         } => {
             let device = lookup_device(status, &device_id, device_type)?;
             let volume = sent_volumes.nudge(&device_id, false, device.volume, delta);
-            set_volume_json(device.device_type, device_id, volume)
+            set_volume_command(device.device_type, &device_id, volume)?
         }
         Command::ToggleMute {
             device_id,
             device_type,
         } => {
             let device = lookup_device(status, &device_id, device_type)?;
+            let id = device_id.parse().ok()?;
             match device.device_type {
-                DeviceType::Source => {
-                    if device.is_muted {
-                        serde_json::json!({"Pipewire": {"DelSourceMuteTarget": [device_id, "TargetA"]}})
-                    } else {
-                        serde_json::json!({"Pipewire": {"AddSourceMuteTarget": [device_id, "TargetA"]}})
-                    }
-                }
-                DeviceType::Target => {
-                    let state = if device.is_muted { "Unmuted" } else { "Muted" };
-                    serde_json::json!({"Pipewire": {"SetTargetMuteState": [device_id, state]}})
-                }
+                DeviceType::Source => source_mute(id, false, !device.is_muted),
+                DeviceType::Target => APICommand::SetTargetMuteState(id, mute_state(!device.is_muted)),
             }
         }
         Command::SetSourceVolumeRelative {
@@ -1303,8 +1329,7 @@ fn build_command(
             let device = typed_device(status, &device_id, DeviceType::Source)?;
             let reported = device.source_volume_for_mix(mix_b)?;
             let new_volume = sent_volumes.nudge(&device_id, mix_b, reported, delta);
-            let mix = if mix_b { "B" } else { "A" };
-            serde_json::json!({"Pipewire": {"SetSourceVolume": [device_id, mix, new_volume]}})
+            APICommand::SetSourceVolume(device_id.parse().ok()?, mix(mix_b), new_volume)
         }
         Command::SetSourceMute {
             device_id,
@@ -1312,39 +1337,36 @@ fn build_command(
             muted,
         } => {
             typed_device(status, &device_id, DeviceType::Source)?;
-            let target = if mix_b { "TargetB" } else { "TargetA" };
-            if muted {
-                serde_json::json!({"Pipewire": {"AddSourceMuteTarget": [device_id, target]}})
-            } else {
-                serde_json::json!({"Pipewire": {"DelSourceMuteTarget": [device_id, target]}})
-            }
+            source_mute(device_id.parse().ok()?, mix_b, muted)
         }
         Command::SetSourceVolumesLinked { device_id, linked } => {
             typed_device(status, &device_id, DeviceType::Source)?;
-            serde_json::json!({"Pipewire": {"SetSourceVolumeLinked": [device_id, linked]}})
+            APICommand::SetSourceVolumeLinked(device_id.parse().ok()?, linked)
         }
         Command::SetTargetMute { device_id, muted } => {
             typed_device(status, &device_id, DeviceType::Target)?;
-            let state = if muted { "Muted" } else { "Unmuted" };
-            serde_json::json!({"Pipewire": {"SetTargetMuteState": [device_id, state]}})
+            APICommand::SetTargetMuteState(device_id.parse().ok()?, mute_state(muted))
         }
         Command::SetTargetMix { device_id, mix_b } => {
             typed_device(status, &device_id, DeviceType::Target)?;
-            let mix = if mix_b { "B" } else { "A" };
-            serde_json::json!({"Pipewire": {"SetTargetMix": [device_id, mix]}})
+            APICommand::SetTargetMix(device_id.parse().ok()?, mix(mix_b))
         }
         Command::AttachPhysicalNode { target_id, node_id } => {
-            serde_json::json!({"Pipewire": {"AttachPhysicalNode": [target_id, node_id]}})
+            APICommand::AttachPhysicalNode(target_id.parse().ok()?, node_id)
         }
         Command::RemovePhysicalNode { target_id, index } => {
-            serde_json::json!({"Pipewire": {"RemovePhysicalNode": [target_id, index]}})
+            APICommand::RemovePhysicalNode(target_id.parse().ok()?, index)
         }
         Command::SetRoute {
             source_id,
             target_id,
             enabled,
         } => {
-            serde_json::json!({"Pipewire": {"SetRoute": [source_id, target_id, enabled]}})
+            APICommand::SetRoute(
+                source_id.parse().ok()?,
+                target_id.parse().ok()?,
+                enabled,
+            )
         }
     })
 }
@@ -1468,7 +1490,7 @@ mod tests {
         let (_, status) = connected();
         let mut sent = SentVolumes::default();
         let mut step = |delta| {
-            build_command(
+            let command = build_command(
                 &status,
                 &mut sent,
                 Command::SetSourceVolumeRelative {
@@ -1476,9 +1498,11 @@ mod tests {
                     mix_b: false,
                     delta,
                 },
-            )
-            .expect("a known source")["Pipewire"]["SetSourceVolume"][2]
-                .clone()
+            );
+            match command {
+                Some(APICommand::SetSourceVolume(_, Mix::A, volume)) => volume,
+                other => panic!("not a mix A volume: {other:?}"),
+            }
         };
         assert_eq!(step(5), 55);
         assert_eq!(step(5), 60);
@@ -1516,22 +1540,102 @@ mod tests {
         worker.join().unwrap();
     }
 
+    /// What goes over the wire, as PipeWeaver 0.1.9 reads it.
     #[test]
-    fn set_route_serializes_to_the_pipeweaver_command() {
-        let status = RwLock::new(None);
-        let data = build_command(
-            &status,
-            &mut SentVolumes::default(),
-            Command::SetRoute {
-                source_id: "mic".into(),
-                target_id: "phones".into(),
-                enabled: true,
-            },
-        )
-        .expect("SetRoute needs no status");
+    fn commands_keep_the_form_pipeweaver_reads() {
+        let (_, status) = connected();
+        let device_id = || CHAT.to_string();
+        let target_id = || PHONES.to_string();
+        let source = Some(DeviceType::Source);
+        for (command, expected) in [
+            (
+                Command::SetVolume {
+                    device_id: device_id(),
+                    device_type: source,
+                    volume: 40,
+                },
+                format!(r#"{{"SetSourceVolume":["{CHAT}","A",40]}}"#),
+            ),
+            (
+                Command::ToggleMute {
+                    device_id: device_id(),
+                    device_type: source,
+                },
+                format!(r#"{{"AddSourceMuteTarget":["{CHAT}","TargetA"]}}"#),
+            ),
+            (
+                Command::SetSourceMute {
+                    device_id: device_id(),
+                    mix_b: true,
+                    muted: false,
+                },
+                format!(r#"{{"DelSourceMuteTarget":["{CHAT}","TargetB"]}}"#),
+            ),
+            (
+                Command::SetSourceVolumesLinked {
+                    device_id: device_id(),
+                    linked: true,
+                },
+                format!(r#"{{"SetSourceVolumeLinked":["{CHAT}",true]}}"#),
+            ),
+            (
+                Command::AttachPhysicalNode {
+                    target_id: target_id(),
+                    node_id: 61,
+                },
+                format!(r#"{{"AttachPhysicalNode":["{PHONES}",61]}}"#),
+            ),
+            (
+                Command::RemovePhysicalNode {
+                    target_id: target_id(),
+                    index: 0,
+                },
+                format!(r#"{{"RemovePhysicalNode":["{PHONES}",0]}}"#),
+            ),
+            (
+                Command::SetRoute {
+                    source_id: device_id(),
+                    target_id: target_id(),
+                    enabled: true,
+                },
+                format!(r#"{{"SetRoute":["{CHAT}","{PHONES}",true]}}"#),
+            ),
+        ] {
+            let command = build_command(&status, &mut SentVolumes::default(), command).unwrap();
+            assert_eq!(
+                request_message(7, DaemonRequest::Pipewire(command)),
+                Message::text(format!(r#"{{"id":7,"data":{{"Pipewire":{expected}}}}}"#))
+            );
+        }
+        let state = APICommand::SetTargetMuteState(PHONES.parse().unwrap(), mute_state(true));
         assert_eq!(
-            data,
-            serde_json::json!({"Pipewire": {"SetRoute": ["mic", "phones", true]}})
+            serde_json::to_string(&state).unwrap(),
+            format!(r#"{{"SetTargetMuteState":["{PHONES}","Muted"]}}"#)
         );
+        assert_eq!(
+            request_message(0, DaemonRequest::GetStatus),
+            Message::text(r#"{"id":0,"data":"GetStatus"}"#)
+        );
+    }
+
+    /// PipeWeaver 0.1.9 has no `filter_config`; later versions send it, and filters on the devices.
+    #[test]
+    fn a_status_from_a_newer_pipeweaver_loads() {
+        let mut message: Value =
+            serde_json::from_str(&status_message(serde_json::json!([PHONES]))).unwrap();
+        let audio = &mut message["data"]["Status"]["audio"];
+        assert!(audio.get("filter_config").is_none());
+        let filter = "01HZX0000000000000000000F1";
+        audio["filter_config"] = serde_json::json!({ filter: { "state": "SomethingNew" } });
+        audio["profile"]["devices"]["sources"]["virtual_devices"][0]["filters"] = serde_json::json!([
+            { "id": filter, "filter": { "PWV": { "plugin_type": "Gain", "values": {} } } }
+        ]);
+        audio["profile"]["added_later"] = serde_json::json!(true);
+
+        let status = RwLock::new(None);
+        assert!(StatusDocument::default().handle_message(&message.to_string(), &status));
+        let status = status.into_inner().expect("a readable status");
+        assert_eq!(status.get_sources().len(), 1);
+        assert!(status.is_routed(CHAT, PHONES));
     }
 }

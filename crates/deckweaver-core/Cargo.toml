@@ -13,9 +13,11 @@ tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+enum-map = { workspace = true }
 pipeweaver-ipc = { workspace = true }
 pipeweaver-profile = { workspace = true }
 pipeweaver-shared = { workspace = true }
+ulid = { workspace = true }
 libpulse-binding = { workspace = true }
 zbus = { workspace = true }
 x11rb = { workspace = true }
