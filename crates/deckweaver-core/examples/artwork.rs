@@ -1,5 +1,5 @@
-//! Draws the project's pictures: the README's Stream Deck+ (`docs/images/deck.png`) and single keys
-//! and dials (`docs/images/deck/`) with the real renderers, and the store thumbnail, the OpenDeck
+//! Draws the project's pictures: the README's Stream Deck+ (`docs/images/deck.png`), single keys and
+//! dials (`docs/images/deck/`) and the trim window with the real renderers, and the store thumbnail, the OpenDeck
 //! icons and the README's dial diagram from the SVGs in `store/artwork/`.
 //!
 //! ```sh
@@ -8,17 +8,22 @@
 
 use deckweaver_core::{
     ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, FilterKind, FilterView,
-    KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
-    SliderHalf, SliderRenderer, svg_data_to_png_bytes,
+    KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams, Role,
+    SliderHalf, SliderRenderer, Sound, SoundView, Tone, Trim, TrimEditor, TrimRequest, WINDOW_SIZE,
+    render_sound, svg_data_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
+use std::sync::Arc;
 
 const KEY: u32 = KEYPAD_SIZE;
 const PAD: u32 = 28;
 const GAP: u32 = 20;
 const VIOLET: Option<(u8, u8, u8)> = Some((168, 85, 247));
 const ORANGE: Option<(u8, u8, u8)> = Some((255, 149, 0));
+const BLUE: (u8, u8, u8) = (74, 158, 255);
+const PINK: (u8, u8, u8) = (240, 112, 178);
+const GREEN: (u8, u8, u8) = (52, 211, 153);
 
 const OUTPUT: KeyKind = KeyKind::DefaultDevice { is_input: false };
 const INPUT: KeyKind = KeyKind::DefaultDevice { is_input: true };
@@ -100,6 +105,13 @@ fn main() {
         let icon = slug.and_then(|slug| icon(slug, KEY as f32 * KEY_ICON_RATIO));
         button.render(kind, params, icon.as_ref())
     };
+    let sound = |role, view: SoundView| {
+        let (w, h) = match role {
+            Role::Clips => (ENCODER_STRIP_WIDTH, ENCODER_STRIP_HEIGHT),
+            _ => (KEY, KEY),
+        };
+        render_sound(role, &view, None, true, w, h)
+    };
     let keys = [
         slider(&music, true, false),
         key(KeyKind::VolumeUp, &voice, None),
@@ -107,8 +119,8 @@ fn main() {
         key(KeyKind::Route, &route, None),
         slider(&music, false, false),
         key(KeyKind::VolumeDown, &voice, None),
-        key(KeyKind::Mute, &app, Some("solid/globe")),
-        key(KeyKind::Switch, &headphones, None),
+        sound(Role::Clip, clip("0:30", Tone::Recording)),
+        sound(Role::Sound, air_horn(Some(9))),
     ];
 
     let (strip_w, strip_h) = (ENCODER_STRIP_WIDTH * 4, ENCODER_STRIP_HEIGHT);
@@ -198,6 +210,23 @@ fn main() {
     let noise_off = filter(FilterKind::Noise, false, 30);
     let single = |kind, params| vec![key(kind, params, None)];
     let globe = Some("solid/globe");
+    let memes = SoundView {
+        title: "Memes".into(),
+        bars: Vec::new(),
+        room: 0,
+        pill: "14 sounds".into(),
+        ..air_horn(None)
+    };
+    let chosen = |played: Option<usize>| SoundView {
+        title: "Voice 14:32".into(),
+        bars: wave(45, 11.0),
+        room: 45,
+        played,
+        pill: "3 of 12".into(),
+        tone: played.map_or(Tone::Quiet, |_| Tone::Accent),
+        detail: "0:12".into(),
+        color: GREEN,
+    };
     let notice = |notice: Notice| vec![notice.render(KEY, KEY)];
     let tiles = [
         ("dial-source", dial(&voice, "solid/microphone")),
@@ -251,6 +280,22 @@ fn main() {
         ("dial-noise-off", dial(&noise_off, "solid/microphone")),
         ("app-key", vec![key(KeyKind::VolumeUp, &app, globe)]),
         ("app-mute", vec![key(KeyKind::Mute, &app, globe)]),
+        (
+            "clip",
+            vec![sound(Role::Clip, clip("0:30", Tone::Recording))],
+        ),
+        (
+            "clip-saved",
+            vec![sound(Role::Clip, clip("Saved", Tone::Accent))],
+        ),
+        ("sound", vec![sound(Role::Sound, air_horn(None))]),
+        ("sound-playing", vec![sound(Role::Sound, air_horn(Some(9)))]),
+        ("sound-random", vec![sound(Role::Sound, memes)]),
+        ("dial-clips", vec![sound(Role::Clips, chosen(None))]),
+        (
+            "dial-clips-playing",
+            vec![sound(Role::Clips, chosen(Some(20)))],
+        ),
         ("notice-unset", notice(Notice::Unset("Not set up"))),
         (
             "notice-offline",
@@ -271,6 +316,7 @@ fn main() {
         tile(root, name, halves.into(), false);
     }
     render_svg(root, "dial", 2.0, "docs/images/dial.png");
+    trim_window(root);
 
     // After the deck, which the thumbnail shows.
     let icons = "opendeck/com.designgears.deckweaver.sdPlugin/icons";
@@ -278,9 +324,76 @@ fn main() {
     render_svg(root, "plugin", 0.5, &format!("{icons}/plugin.png"));
     render_svg(root, "plugin", 1.0, &format!("{icons}/plugin@2x.png"));
     for name in [
-        "knob", "button", "slider", "switch", "route", "send", "default", "filter",
+        "knob", "button", "slider", "switch", "route", "send", "default", "filter", "clip",
+        "sound", "clips",
     ] {
         render_svg(root, name, 1.0, &format!("{icons}/{name}.png"));
+    }
+}
+
+/// Bars that look like a recording, always the same ones for a seed.
+fn wave(bars: usize, seed: f32) -> Vec<u8> {
+    let level = |i| {
+        let t = i as f32 + seed;
+        62.0 + 30.0 * (t * 0.9).sin() + 35.0 * (t * 0.37).sin()
+    };
+    (0..bars).map(|i| level(i).min(100.0) as u8).collect()
+}
+
+fn clip(pill: &str, tone: Tone) -> SoundView {
+    SoundView {
+        title: "Music".into(),
+        bars: wave(23, 5.0),
+        room: 23,
+        played: None,
+        pill: pill.into(),
+        tone,
+        detail: String::new(),
+        color: BLUE,
+    }
+}
+
+fn air_horn(played: Option<usize>) -> SoundView {
+    SoundView {
+        title: "air horn".into(),
+        bars: wave(23, 8.0),
+        played,
+        pill: if played.is_some() { "0:02" } else { "0:03" }.into(),
+        tone: played.map_or(Tone::Quiet, |_| Tone::Accent),
+        color: PINK,
+        ..clip("", Tone::Quiet)
+    }
+}
+
+/// The trim window with half a minute of something like speech, as `docs/images/trim-<theme>.png`.
+fn trim_window(root: &str) {
+    const RATE: usize = 48_000;
+    let frames = (0..RATE * 30).map(|i| {
+        let t = i as f32 / RATE as f32;
+        let phrase = ((t * 2.1).sin() * (t * 0.7).cos()).abs();
+        let syllable = 0.4 + 0.6 * (t * 9.0).sin().abs();
+        [(t * 1300.0).sin() * phrase * syllable * 0.5; 2]
+    });
+    let sound = Sound::Frames(Arc::new(frames.collect()));
+    let trim = Trim {
+        start: Some(6.2),
+        end: Some(17.4),
+        gain_db: 6.0,
+    };
+    let request = TrimRequest::new("Voice".into(), sound, trim, "Save clip", GREEN, |_| {});
+    let mut editor = TrimEditor::new(request);
+    let (w, h) = (WINDOW_SIZE.0 * 2, WINDOW_SIZE.1 * 2);
+    // It reads the sound beside drawing.
+    while editor.needs_redraw() {
+        editor.render(w, h, 2.0, true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        let pixels = editor.render(w, h, 2.0, dark).expect("render");
+        let out = format!("{root}/docs/images/trim-{theme}.png");
+        let image = RgbaImage::from_raw(w, h, pixels).expect("well-formed buffer");
+        image.save(&out).expect("write image");
+        println!("wrote {out}");
     }
 }
 

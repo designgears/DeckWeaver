@@ -25,3 +25,7 @@ simplelog = "0.12"
 tokio = { workspace = true }
 image = { workspace = true }
 fontawesome-free-pack = "7.2.0"
+# the trim window, and the desktop's own file dialog
+x11rb = { workspace = true, features = ["cursor"] }
+zbus = { workspace = true }
+futures-util = { workspace = true }

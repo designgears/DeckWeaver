@@ -6,7 +6,7 @@ use super::text::{Align, TextStyle, Weight};
 use super::theme;
 
 /// Why there is nothing to control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Notice {
     /// A fault: PipeWeaver is not running, or the device is gone.
     Fault(&'static str),

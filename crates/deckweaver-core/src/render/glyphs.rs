@@ -34,6 +34,9 @@ pub enum Glyph {
     Gain,
     Noise,
     Bleep,
+    Shuffle,
+    Play,
+    Stop,
 }
 
 const SPEAKER_BODY: &str = r##"<path fill="#C" d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/>"##;
@@ -98,6 +101,18 @@ impl Glyph {
                 false,
                 r#"<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>"#,
             ),
+            Self::Shuffle => (
+                false,
+                r#"<path d="m18 14 4 4-4 4M18 2l4 4-4 4M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.972a4 4 0 0 1 3.6 2.2M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/>"#,
+            ),
+            Self::Play => (
+                false,
+                r##"<path fill="#C" d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>"##,
+            ),
+            Self::Stop => (
+                false,
+                r##"<rect fill="#C" x="5" y="5" width="14" height="14" rx="2"/>"##,
+            ),
             Self::Bleep => (
                 false,
                 r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2zM14.5 8.5l-5 5M9.5 8.5l5 5"/>"#,
@@ -120,6 +135,7 @@ impl Glyph {
         let hex = format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
         let (speaker, paths) = self.parts();
         let body = if speaker { SPEAKER_BODY } else { "" }.replace("#C", &hex);
+        let paths = paths.replace("#C", &hex);
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="{hex}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}{paths}</svg>"#
         );
@@ -164,6 +180,9 @@ mod tests {
             Gain,
             Noise,
             Bleep,
+            Shuffle,
+            Play,
+            Stop,
         ] {
             let mut pixmap = Pixmap::new(48, 48).unwrap();
             glyph.draw(&mut pixmap, (24.0, 24.0), 48.0, Rgba::rgb(255, 255, 255));

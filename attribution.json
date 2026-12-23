@@ -55,6 +55,20 @@
         "license-url": "https://opensource.org/licenses/MIT",
         "description": "Image processing library for Rust"
     },
+    "symphonia": {
+        "copyright": "Philip Deljanov",
+        "original-url": "https://github.com/pdeljanov/Symphonia",
+        "license": "MPL-2.0",
+        "license-url": "https://opensource.org/licenses/MPL-2.0",
+        "description": "Audio decoding library for Rust"
+    },
+    "clippying": {
+        "copyright": "designgears",
+        "original-url": "https://github.com/designgears/clippying",
+        "license": "MIT",
+        "license-url": "https://opensource.org/licenses/MIT",
+        "description": "The clip actions are rebuilt from this project"
+    },
     "parking_lot": {
         "copyright": "Amanieu d'Antras",
         "original-url": "https://github.com/Amanieu/parking_lot",

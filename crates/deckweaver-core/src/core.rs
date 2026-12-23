@@ -1,10 +1,11 @@
 use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon, Role};
+use crate::clips::Clips;
 use crate::devices::{Device, DeviceType, HardwareDevice, Status, apply_patch_op};
 use crate::filters::{self, FilterChange, FilterKind, SentFilters};
 use crate::meter::Meter;
 use crate::render::{
     ButtonRenderer, KEY_ICON_RATIO, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
-    SliderHalf, SliderRenderer,
+    SliderHalf, SliderRenderer, render_sound,
 };
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
@@ -130,6 +131,8 @@ pub struct DeckWeaverCore {
     pulse: Arc<crate::pulse::PulseBackend>,
     /// Which window has focus, for actions that follow it rather than a fixed app.
     focus: Arc<crate::focus::FocusTracker>,
+    /// Recording clips and playing sounds.
+    clips: Clips,
 }
 
 impl DeckWeaverCore {
@@ -144,6 +147,7 @@ impl DeckWeaverCore {
             pending_updates: Arc::new(RwLock::new(HashMap::new())),
             pulse: crate::pulse::PulseBackend::new(),
             focus: crate::focus::FocusTracker::new(),
+            clips: Clips::default(),
         }
     }
 
@@ -171,6 +175,7 @@ impl DeckWeaverCore {
         for thread in threads {
             let _ = thread.join();
         }
+        self.clips.stop();
         tracing::info!("DeckWeaverCore stopped");
     }
 
@@ -182,6 +187,7 @@ impl DeckWeaverCore {
 
     pub fn unregister_action(&self, action_id: &str) {
         self.actions.write().remove(action_id);
+        self.clips.forget(action_id);
         self.pending_updates.write().remove(action_id);
     }
 
@@ -191,6 +197,11 @@ impl DeckWeaverCore {
             state.device = None;
             state.last_render_hash.store(u64::MAX, Ordering::Relaxed);
         }
+    }
+
+    /// The clip and sound actions, which the hosts press, release and turn through this.
+    pub fn clips(&self) -> &Clips {
+        &self.clips
     }
 
     pub fn get_pending_updates(&self) -> HashMap<String, PendingUpdate> {
@@ -700,6 +711,7 @@ impl DeckWeaverCore {
         let pending_updates = self.pending_updates.clone();
         let pulse = self.pulse.clone();
         let focus = self.focus.clone();
+        let clips = self.clips.clone();
 
         std::thread::Builder::new()
             .name("deckweaver-render".into())
@@ -724,7 +736,19 @@ impl DeckWeaverCore {
                                 .any(|s| s.config.shows_meter() && s.config.is_app_action()),
                         );
 
+                        clips.sync(actions.values());
+
                         for (action_id, state) in actions.iter_mut() {
+                            if state.config.sound.is_some() {
+                                let view = clips.view(&state.config, status.as_ref());
+                                let label = view.as_ref().ok().map(|view| view.title.clone());
+                                state.config.sound_view = Some(view.map(Arc::new));
+                                if state.label_changed(label.as_deref()) {
+                                    let label = label.unwrap_or_default();
+                                    label_updates.push((action_id.clone(), label));
+                                }
+                                continue;
+                            }
                             if let Some(label) =
                                 refresh_action(state, status.as_ref(), &meter_data, &pulse, &focus)
                             {
@@ -1134,6 +1158,14 @@ fn render_task(
     task: &RenderTask,
 ) -> Option<Frame> {
     let config = &task.config;
+    match &config.sound_view {
+        Some(Ok(view)) => {
+            let icon = task.icon.as_deref();
+            return render_sound(config.role, view, icon, config.show_name, config.width, config.height);
+        }
+        Some(Err(notice)) => return notice.render(config.width, config.height),
+        None => {}
+    }
     let is_app = config.is_app_action();
     let sends_app = config.role == Role::SendApp;
     let is_set_up = config.device_id.is_some() && !(sends_app && config.route_target_id.is_none());
@@ -1191,6 +1223,8 @@ fn render_device(
                 (Role::Filter(FilterKind::Gain), step) if step > 0 => KeyKind::GainUp,
                 (Role::Filter(FilterKind::Gain), step) if step < 0 => KeyKind::GainDown,
                 (Role::Filter(_), _) => KeyKind::Filter,
+                // Drawn by `render_sound`, as they have no device to get here with.
+                (Role::Clip | Role::Sound | Role::Clips, _) => return None,
                 (Role::Volume, _) if !config.button_overlay => KeyKind::Switch,
                 (Role::Volume, _) if config.route_target_id.is_some() => KeyKind::Route,
                 (Role::Volume, 0) => KeyKind::Mute,

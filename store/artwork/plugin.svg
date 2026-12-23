@@ -2,7 +2,7 @@
   <defs>
     <linearGradient id="key" x2="0" y2="1"><stop stop-color="#2b303b"/><stop offset="1" stop-color="#15171c"/></linearGradient>
   </defs>
-  <rect x="4" y="4" width="136" height="136" rx="30" fill="url(#key)"/>
+  <rect width="144" height="144" rx="22" fill="url(#key)"/>
   <g fill="none" stroke-width="13" stroke-linecap="round">
     <path stroke="#4a9eff" d="M24 98.0 C25.3 97.4 29.3 96.7 32 94.5 C34.7 92.3 37.3 88.8 40 85.0 C42.7 81.2 45.3 76.3 48 72.0 C50.7 67.7 53.3 62.8 56 59.0 C58.7 55.2 61.3 51.7 64 49.5 C66.7 47.3 69.3 46.0 72 46.0 C74.7 46.0 77.3 47.3 80 49.5 C82.7 51.7 85.3 55.2 88 59.0 C90.7 62.8 93.3 67.7 96 72.0 C98.7 76.3 101.3 81.2 104 85.0 C106.7 88.8 109.3 92.3 112 94.5 C114.7 96.7 118.7 97.4 120 98.0"/>
     <path stroke="#15171c" stroke-width="23" stroke-linecap="butt" d="M60 90.4 C61.3 91.5 65.3 96.0 68 97.1 C70.7 98.2 73.3 98.2 76 97.1 C78.7 96.0 82.7 91.5 84 90.4"/>

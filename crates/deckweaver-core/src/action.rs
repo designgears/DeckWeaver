@@ -1,6 +1,8 @@
+use crate::clips::{SoundSettings, SoundView};
 use crate::devices::{Device, DeviceType};
 use crate::filters::{FilterKind, FilterView};
 use crate::meter::{Meter, segments_lit};
+use crate::render::Notice;
 use parking_lot::RwLock;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -26,6 +28,12 @@ pub enum Role {
     DefaultDevice { is_input: bool },
     /// A PipeWeaver filter on `device_id`.
     Filter(FilterKind),
+    /// Key: saves what was just heard.
+    Clip,
+    /// Key: plays a sound.
+    Sound,
+    /// Knob: chooses and plays saved clips.
+    Clips,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +79,10 @@ pub struct ActionConfig {
     pub subtitle: Option<String>,
     /// Populated by the render loop: how the filter of [`Role::Filter`] is set.
     pub filter: Option<FilterView>,
+    /// Settings of the roles that record or play sounds, which have no device.
+    pub sound: Option<Arc<SoundSettings>>,
+    /// Populated by the render loop: what those roles show.
+    pub sound_view: Option<Result<Arc<SoundView>, Notice>>,
     /// Populated by the render loop: why the action can't work, though its device is there.
     pub problem: Option<&'static str>,
 }
@@ -106,6 +118,8 @@ impl ActionConfig {
             route_target_id: None,
             subtitle: None,
             filter: None,
+            sound: None,
+            sound_view: None,
             problem: None,
         }
     }
@@ -116,7 +130,7 @@ impl ActionConfig {
     /// (it defaults to on for every action), so a level change must not redraw them or keep the
     /// meter feeds open.
     pub fn shows_meter(&self) -> bool {
-        self.meters_enabled && self.action_type != ActionType::Button
+        self.meters_enabled && self.action_type != ActionType::Button && self.sound.is_none()
     }
 
     /// Whether this action controls an app's audio streams rather than a PipeWeaver device.
@@ -314,6 +328,7 @@ impl ActionState {
         self.config.subtitle.hash(&mut hasher);
         self.config.filter.hash(&mut hasher);
         self.config.problem.hash(&mut hasher);
+        self.config.sound_view.hash(&mut hasher);
         if self.config.action_type == ActionType::Knob {
             self.config.hash_knob_settings(&mut hasher);
         }
