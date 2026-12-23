@@ -7,9 +7,9 @@
 //! ```
 
 use deckweaver_core::{
-    ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, KEY_ICON_RATIO,
-    KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams, SliderHalf,
-    SliderRenderer, svg_data_to_png_bytes,
+    ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, FilterKind, FilterView,
+    KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
+    SliderHalf, SliderRenderer, svg_data_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -19,6 +19,9 @@ const PAD: u32 = 28;
 const GAP: u32 = 20;
 const VIOLET: Option<(u8, u8, u8)> = Some((168, 85, 247));
 const ORANGE: Option<(u8, u8, u8)> = Some((255, 149, 0));
+
+const OUTPUT: KeyKind = KeyKind::DefaultDevice { is_input: false };
+const INPUT: KeyKind = KeyKind::DefaultDevice { is_input: true };
 
 type Frame = Option<(Vec<u8>, u32, u32)>;
 
@@ -80,7 +83,7 @@ fn main() {
         ..voice.clone()
     };
     let route = RenderParams {
-        route_target: Some("Headphones".into()),
+        subtitle: Some("Headphones".into()),
         ..voice.clone()
     };
 
@@ -168,6 +171,31 @@ fn main() {
         muted: true,
         ..route.clone()
     };
+    // For these keys, `muted` means "not there now".
+    let send = |muted| RenderParams {
+        name: "Browser".into(),
+        subtitle: Some("Music".into()),
+        muted,
+        ..voice.clone()
+    };
+    let default = |name: &str, muted| RenderParams {
+        name: name.into(),
+        muted,
+        ..voice.clone()
+    };
+    let filter = |kind: FilterKind, enabled, amount| RenderParams {
+        subtitle: Some(kind.label().into()),
+        filter: Some(FilterView {
+            kind,
+            enabled,
+            amount,
+        }),
+        muted: !enabled,
+        ..voice.clone()
+    };
+    let gain = filter(FilterKind::Gain, true, 6);
+    let noise = filter(FilterKind::Noise, true, 30);
+    let noise_off = filter(FilterKind::Noise, false, 30);
     let single = |kind, params| vec![key(kind, params, None)];
     let globe = Some("solid/globe");
     let notice = |notice: Notice| vec![notice.render(KEY, KEY)];
@@ -194,6 +222,33 @@ fn main() {
         ("route-off", single(KeyKind::Route, &route_off)),
         ("switch-output", single(KeyKind::Switch, &headphones)),
         ("switch-input", single(KeyKind::Switch, &microphone)),
+        ("send", single(KeyKind::SendApp, &send(true))),
+        ("send-there", single(KeyKind::SendApp, &send(false))),
+        (
+            "default-output",
+            single(OUTPUT, &default("Headphones", true)),
+        ),
+        (
+            "default-output-on",
+            single(OUTPUT, &default("Music", false)),
+        ),
+        ("default-input", single(INPUT, &default("Chat Mic", true))),
+        ("gain-up", single(KeyKind::GainUp, &gain)),
+        ("gain-down", single(KeyKind::GainDown, &gain)),
+        ("gain-toggle", single(KeyKind::Filter, &gain)),
+        ("noise-on", single(KeyKind::Filter, &noise)),
+        ("noise-off", single(KeyKind::Filter, &noise_off)),
+        (
+            "bleep",
+            single(KeyKind::Filter, &filter(FilterKind::Bleep, false, 0)),
+        ),
+        (
+            "bleep-on",
+            single(KeyKind::Filter, &filter(FilterKind::Bleep, true, 0)),
+        ),
+        ("dial-gain", dial(&gain, "solid/microphone")),
+        ("dial-noise", dial(&noise, "solid/microphone")),
+        ("dial-noise-off", dial(&noise_off, "solid/microphone")),
         ("app-key", vec![key(KeyKind::VolumeUp, &app, globe)]),
         ("app-mute", vec![key(KeyKind::Mute, &app, globe)]),
         ("notice-unset", notice(Notice::Unset("Not set up"))),
@@ -222,7 +277,9 @@ fn main() {
     render_svg(root, "thumbnail", 1.0, "store/Thumbnail.png");
     render_svg(root, "plugin", 0.5, &format!("{icons}/plugin.png"));
     render_svg(root, "plugin", 1.0, &format!("{icons}/plugin@2x.png"));
-    for name in ["knob", "button", "slider", "switch", "route"] {
+    for name in [
+        "knob", "button", "slider", "switch", "route", "send", "default", "filter",
+    ] {
         render_svg(root, name, 1.0, &format!("{icons}/{name}.png"));
     }
 }

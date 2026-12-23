@@ -12,6 +12,7 @@ except ImportError as exc:
 # Re-export public API
 VERSION = _core.VERSION
 FOCUSED_DEVICE_ID = _core.FOCUSED_DEVICE_ID
+HARDWARE_DEVICE_PREFIX = _core.HARDWARE_DEVICE_PREFIX
 DeckWeaverCore = _core.DeckWeaverCore
 ActionConfig = _core.ActionConfig
 ActionType = _core.ActionType
@@ -26,6 +27,7 @@ __version__ = VERSION
 __all__ = [
     "VERSION",
     "FOCUSED_DEVICE_ID",
+    "HARDWARE_DEVICE_PREFIX",
     "DeckWeaverCore",
     "ActionConfig",
     "ActionType",

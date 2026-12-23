@@ -1,5 +1,6 @@
-use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon};
+use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon, Role};
 use crate::devices::{Device, DeviceType, HardwareDevice, Status, apply_patch_op};
+use crate::filters::{self, FilterChange, FilterKind, SentFilters};
 use crate::meter::Meter;
 use crate::render::{
     ButtonRenderer, KEY_ICON_RATIO, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
@@ -8,7 +9,7 @@ use crate::render::{
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use pipeweaver_ipc::commands::{APICommand, DaemonRequest, WebsocketRequest};
-use pipeweaver_shared::{Mix, MuteState, MuteTarget};
+use pipeweaver_shared::{AppDefinition, DeviceType as PipeweaverDeviceType, Mix, MuteState, MuteTarget};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -85,6 +86,20 @@ enum Command {
         source_id: String,
         target_id: String,
         enabled: bool,
+    },
+    SetAppRoute {
+        process: String,
+        name: String,
+        channel_id: String,
+    },
+    SetDefault {
+        id: Ulid,
+        is_input: bool,
+    },
+    ChangeFilter {
+        device_id: String,
+        kind: FilterKind,
+        change: FilterChange,
     },
 }
 
@@ -314,6 +329,62 @@ impl DeckWeaverCore {
     pub fn toggle_route(&self, source_id: &str, target_id: &str) -> bool {
         self.is_routed(source_id, target_id)
             .is_some_and(|routed| self.set_route(source_id, target_id, !routed))
+    }
+
+    /// Move an app to a PipeWeaver channel. `app_id` is the `app:`-prefixed id, or the one that
+    /// follows focus.
+    ///
+    /// PipeWeaver does the moving and sends the app there next time too. It doesn't list every app,
+    /// so any other stream is moved through the sound server, which lasts as long as the stream.
+    pub fn send_app_to_channel(&self, app_id: &str, channel_id: &str) -> bool {
+        let Some(app) = self.pulse.app_for(app_id, &self.focus) else {
+            return false;
+        };
+        let Some(channel) = self.get_device(channel_id, Some(DeviceType::Source)) else {
+            return false;
+        };
+        let route = self
+            .with_status(|status| status.app_route(&app.nodes))
+            .unwrap_or_default();
+
+        let unlisted: Vec<u32> = route.unlisted.iter().map(|&i| app.indices[i]).collect();
+        if !unlisted.is_empty() {
+            let sink = crate::pulse::channel_sink_name(&channel.name);
+            self.pulse.move_streams(unlisted, sink);
+        }
+        route.apps.into_iter().fold(true, |sent, (process, name)| {
+            sent & self.send_command(Command::SetAppRoute {
+                process,
+                name,
+                channel_id: channel_id.to_string(),
+            })
+        })
+    }
+
+    /// Make a channel, mix or hardware device the system's default output or input.
+    pub fn set_default_device(&self, device_id: &str, is_input: bool) -> bool {
+        self.with_status(|status| status.default_device(device_id, is_input))
+            .flatten()
+            .is_some_and(|found| {
+                self.send_command(Command::SetDefault {
+                    id: found.id,
+                    is_input,
+                })
+            })
+    }
+
+    /// Whether PipeWeaver has filters, or `None` before it has reported.
+    pub fn supports_filters(&self) -> Option<bool> {
+        self.with_status(|status| status.audio.filter_config.is_some())
+    }
+
+    /// Change a filter on a device, adding it first if the device doesn't have it.
+    pub fn change_filter(&self, device_id: &str, kind: FilterKind, change: FilterChange) -> bool {
+        self.send_command(Command::ChangeFilter {
+            device_id: device_id.to_string(),
+            kind,
+            change,
+        })
     }
 
     pub fn infer_device_type(&self, device_id: &str, prefer_target: bool) -> Option<DeviceType> {
@@ -747,6 +818,7 @@ async fn run_websocket_session(
     let mut next_id = 0u64;
     let mut document = StatusDocument::default();
     let mut sent_volumes = SentVolumes::default();
+    let mut sent_filters = SentFilters::default();
     let mut needs_status = true;
 
     loop {
@@ -768,7 +840,7 @@ async fn run_websocket_session(
             },
             // The sender lives in the core until this session is over, so `None` is not expected.
             Some(cmd) = commands.recv() => {
-                if let Some(command) = build_command(status, &mut sent_volumes, cmd) {
+                for command in build_commands(status, &mut sent_volumes, &mut sent_filters, cmd) {
                     write
                         .send(request_message(next_id, DaemonRequest::Pipewire(command)))
                         .await?;
@@ -823,10 +895,30 @@ fn refresh_action(
     let device_id = state.config.device_id.as_deref()?;
     let is_app = state.config.is_app_action();
 
+    let role = state.config.role;
+    let channel_id = state.config.route_target_id.as_deref();
+    let mut problem = None;
+
     // App actions resolve against the sound server instead of the PipeWeaver status, keyed off
     // the `app:` prefix in the device id.
     state.device = if is_app {
         let app = pulse.app_for(device_id, focus);
+        let mut device = app.as_ref().map(|a| a.to_device());
+        if role == Role::SendApp
+            && let Some((status, channel_id)) = status.zip(channel_id)
+        {
+            match status.get_device(channel_id, Some(DeviceType::Source)) {
+                Some(channel) => {
+                    if let Some((app, device)) = app.as_ref().zip(device.as_mut()) {
+                        let sink = crate::pulse::channel_sink_name(&channel.name);
+                        // Reads "muted" until the app is there, like a route toggle.
+                        device.is_muted = !app.plays_into(&sink);
+                        device.color = channel.color;
+                    }
+                }
+                None => problem = Some("Channel not found"),
+            }
+        }
         // Routing and icon are properties of whichever app is resolved right now, which changes
         // under a focus-following action, so they are refreshed every frame rather than at
         // configure time.
@@ -839,7 +931,14 @@ fn refresh_action(
                 a.steam_app_id.as_deref(),
             )
         });
-        app.map(|a| a.to_device())
+        device
+    } else if let Role::DefaultDevice { is_input } = role {
+        status
+            .and_then(|status| status.default_device(device_id, is_input))
+            .map(|found| Device {
+                is_muted: !found.is_default,
+                ..found.device
+            })
     } else {
         let config = &state.config;
         status.and_then(|st| {
@@ -852,12 +951,22 @@ fn refresh_action(
             })?;
             let mut device = device.with_selected_source_mix(config.source_mix_b);
             // A route toggle reads "muted" while the route is off.
-            if let Some(target_id) = config.route_target_id.as_deref() {
+            if let Some(target_id) = channel_id {
                 device.is_muted = !st.is_routed(&device.id, target_id);
             }
             Some(device)
         })
     };
+
+    if let Role::Filter(kind) = role
+        && let Some(status) = status
+    {
+        match filters::view(status, device_id, kind) {
+            Ok(view) => state.config.filter = Some(view),
+            Err(reason) => problem = Some(reason),
+        }
+    }
+    state.config.problem = problem;
 
     // PipeWeaver devices take their level from the PipeWeaver meter feed; app streams take
     // theirs from the PulseAudio peak monitors, resolved through the same app the key is
@@ -875,17 +984,32 @@ fn refresh_action(
     };
     state.set_meter(level.unwrap_or(0));
 
-    // A route toggle's label names both ends so the key says what it connects. Only the label:
-    // the device keeps its own name, which is also what the host shows as the selected source.
-    state.config.route_target_name = status
-        .zip(state.config.route_target_id.as_deref())
-        .and_then(|(st, target_id)| st.get_device(target_id, Some(DeviceType::Target)))
-        .map(|target| target.name);
+    // The label names both ends of a route, or the filter. Only the label: the device keeps its own
+    // name, which is also what the host shows as the selected source.
     let device = state.device.as_ref()?;
-    let label = match &state.config.route_target_name {
-        Some(target) => format!("{}\n→ {target}", device.name),
-        None => device.name.clone(),
+    let (subtitle, label) = match role {
+        Role::Filter(kind) => {
+            let filter = kind.label();
+            (Some(filter.to_string()), format!("{}\n{filter}", device.name))
+        }
+        _ => {
+            let target_type = if role == Role::SendApp {
+                DeviceType::Source
+            } else {
+                DeviceType::Target
+            };
+            let target = status
+                .zip(state.config.route_target_id.as_deref())
+                .and_then(|(st, target_id)| st.get_device(target_id, Some(target_type)))
+                .map(|target| target.name);
+            let label = match &target {
+                Some(target) => format!("{}\n→ {target}", device.name),
+                None => device.name.clone(),
+            };
+            (target, label)
+        }
     };
+    state.config.subtitle = subtitle;
     state.label_changed(Some(&label)).then_some(label)
 }
 
@@ -1011,14 +1135,19 @@ fn render_task(
 ) -> Option<Frame> {
     let config = &task.config;
     let is_app = config.is_app_action();
+    let sends_app = config.role == Role::SendApp;
+    let is_set_up = config.device_id.is_some() && !(sends_app && config.route_target_id.is_none());
 
     // Each action is gated on the backend it actually talks to, so a dead PipeWeaver connection
     // does not blank the app actions (and vice versa).
     let notice = match &task.device {
-        _ if config.device_id.is_none() => Notice::Unset("Not set up"),
+        _ if !is_set_up => Notice::Unset("Not set up"),
         _ if is_app && !task.backends.pulse => Notice::Fault("No audio server"),
-        _ if !is_app && !task.backends.pipeweaver => Notice::Fault("PipeWeaver offline"),
-        Some(device) => return render_device(renderers, actions, task, device),
+        _ if (!is_app || sends_app) && !task.backends.pipeweaver => {
+            Notice::Fault("PipeWeaver offline")
+        }
+        Some(device) if config.problem.is_none() => return render_device(renderers, actions, task, device),
+        Some(_) => Notice::Fault(config.problem.unwrap_or_default()),
         // An app that is not currently playing has no stream to control. That is the resting state
         // of a focus-following knob, not a fault.
         None if is_app => Notice::Idle("No sound playing"),
@@ -1056,16 +1185,17 @@ fn render_device(
             Some(slider.render_over_base(&params, half, &base.pixmap))
         }
         ActionType::Button => {
-            let kind = if !config.button_overlay {
-                KeyKind::Switch
-            } else if config.route_target_id.is_some() {
-                KeyKind::Route
-            } else {
-                match config.volume_step {
-                    0 => KeyKind::Mute,
-                    1.. => KeyKind::VolumeUp,
-                    _ => KeyKind::VolumeDown,
-                }
+            let kind = match (config.role, config.volume_step) {
+                (Role::SendApp, _) => KeyKind::SendApp,
+                (Role::DefaultDevice { is_input }, _) => KeyKind::DefaultDevice { is_input },
+                (Role::Filter(FilterKind::Gain), step) if step > 0 => KeyKind::GainUp,
+                (Role::Filter(FilterKind::Gain), step) if step < 0 => KeyKind::GainDown,
+                (Role::Filter(_), _) => KeyKind::Filter,
+                (Role::Volume, _) if !config.button_overlay => KeyKind::Switch,
+                (Role::Volume, _) if config.route_target_id.is_some() => KeyKind::Route,
+                (Role::Volume, 0) => KeyKind::Mute,
+                (Role::Volume, 1..) => KeyKind::VolumeUp,
+                (Role::Volume, ..0) => KeyKind::VolumeDown,
             };
             let params = key_render_params(config, device, task.meter);
             renderers.button(config.width).render(kind, &params, icon)
@@ -1197,7 +1327,8 @@ fn key_render_params(config: &ActionConfig, device: &Device, meter: Meter) -> Re
         meter_color: config.meter_color,
         meter_invert: config.meter_invert,
         meters_enabled: config.meters_enabled,
-        route_target: config.route_target_name.clone(),
+        subtitle: config.subtitle.clone(),
+        filter: config.filter,
         ..RenderParams::default()
     }
 }
@@ -1281,6 +1412,29 @@ fn set_volume_command(device_type: DeviceType, device_id: &str, volume: u8) -> O
         DeviceType::Source => APICommand::SetSourceVolume(id, Mix::A, volume),
         DeviceType::Target => APICommand::SetTargetVolume(id, volume),
     })
+}
+
+/// PipeWeaver's form of a command: none when the device it names is not known, two when a filter
+/// has to be added first.
+fn build_commands(
+    status: &RwLock<Option<Status>>,
+    sent_volumes: &mut SentVolumes,
+    sent_filters: &mut SentFilters,
+    cmd: Command,
+) -> Vec<APICommand> {
+    match cmd {
+        Command::ChangeFilter {
+            device_id,
+            kind,
+            change,
+        } => match status.read().as_ref() {
+            Some(status) => sent_filters.build(status, &device_id, kind, change),
+            None => Vec::new(),
+        },
+        cmd => build_command(status, sent_volumes, cmd)
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// PipeWeaver's form of a command, or `None` when the device it names is not known.
@@ -1368,6 +1522,22 @@ fn build_command(
                 enabled,
             )
         }
+        Command::SetAppRoute {
+            process,
+            name,
+            channel_id,
+        } => {
+            let app = AppDefinition {
+                device_type: PipeweaverDeviceType::Source,
+                process,
+                name,
+            };
+            APICommand::SetApplicationRoute(app, channel_id.parse().ok()?)
+        }
+        Command::SetDefault { id, is_input: true } => APICommand::SetDefaultInput(id),
+        Command::SetDefault { id, .. } => APICommand::SetDefaultOutput(id),
+        // Made of several, see `build_commands`.
+        Command::ChangeFilter { .. } => return None,
     })
 }
 
@@ -1599,6 +1769,30 @@ mod tests {
                     enabled: true,
                 },
                 format!(r#"{{"SetRoute":["{CHAT}","{PHONES}",true]}}"#),
+            ),
+            (
+                Command::SetAppRoute {
+                    process: "vesktop".into(),
+                    name: "Chromium".into(),
+                    channel_id: device_id(),
+                },
+                format!(
+                    r#"{{"SetApplicationRoute":[{{"device_type":"Source","process":"vesktop","name":"Chromium"}},"{CHAT}"]}}"#
+                ),
+            ),
+            (
+                Command::SetDefault {
+                    id: PHONES.parse().unwrap(),
+                    is_input: false,
+                },
+                format!(r#"{{"SetDefaultOutput":"{PHONES}"}}"#),
+            ),
+            (
+                Command::SetDefault {
+                    id: PHONES.parse().unwrap(),
+                    is_input: true,
+                },
+                format!(r#"{{"SetDefaultInput":"{PHONES}"}}"#),
             ),
         ] {
             let command = build_command(&status, &mut SentVolumes::default(), command).unwrap();

@@ -3,7 +3,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use deckweaver_core::{
     ActionConfig, ActionType, ControllerKind, DeckWeaverCore, DeviceType as CoreDeviceType,
-    action_dimensions, populate_common_fields,
+    FOCUSED_DEVICE_ID, FilterKind, Role, action_dimensions, populate_common_fields,
 };
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
@@ -115,8 +115,13 @@ pub struct ActionSettings {
     /// an `Option` so the derived `Default` — used as a fallback on the touch-tap path — agrees
     /// with what serde produces for absent settings.
     pub show_volume: Option<bool>,
-    /// Route toggle only: the target the source in `device_id` is routed into.
+    /// Route toggle: the target the source in `device_id` is routed into. Send app: the channel the
+    /// app goes to.
     pub route_target_id: Option<String>,
+    /// Default device only: set the input rather than the output.
+    pub is_input: Option<bool>,
+    /// Filter actions only: gain, noise or bleep. `None` means gain.
+    pub filter: Option<String>,
     /// Volume keys: milliseconds between steps while the key is held. `None` uses the default.
     pub hold_repeat_ms: Option<u32>,
     /// Knob only. When set, a touch-strip tap toggles mute and a dial press cycles the mute
@@ -125,6 +130,9 @@ pub struct ActionSettings {
     /// Set for the renderer by [`ActionSettings::as_switch_key`], never stored.
     #[serde(skip)]
     pub is_switch_key: bool,
+    /// Set for the renderer by the action, never stored.
+    #[serde(skip)]
+    pub role: Role,
 }
 
 impl ActionSettings {
@@ -154,6 +162,32 @@ impl ActionSettings {
             is_switch_key: true,
             ..self.as_toggle_key()
         }
+    }
+
+    /// The app a send key moves. Until one is chosen, the one in use.
+    pub fn app_to_send(&self) -> &str {
+        self.device_id.as_deref().unwrap_or(FOCUSED_DEVICE_ID)
+    }
+
+    pub fn filter_kind(&self) -> FilterKind {
+        self.filter
+            .as_deref()
+            .and_then(FilterKind::parse)
+            .unwrap_or(FilterKind::Gain)
+    }
+
+    /// Step in dB for a gain key, where 0 switches the filter on and off. That is all a key does
+    /// with the other filters.
+    pub fn filter_key_step(&self) -> i8 {
+        match self.filter_kind() {
+            FilterKind::Gain => self.normalized_volume_step(true, 3, -12, 12),
+            FilterKind::Noise | FilterKind::Bleep => 0,
+        }
+    }
+
+    /// Step in dB per detent of a filter dial.
+    pub fn filter_dial_step(&self) -> i8 {
+        self.normalized_volume_step(false, 1, 1, 12)
     }
 
     /// A copy with `volume_step` resolved, as handed to the renderer.
@@ -266,7 +300,7 @@ fn build_config(
     // The update loop clears the key's title, so the name is ours to draw.
     config.show_name = true;
     config.button_overlay = !settings.is_switch_key;
-    // Route toggle only; the core shows whether the route is on.
+    config.role = settings.role;
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
     if action_type == ActionType::Knob {
@@ -337,6 +371,7 @@ pub async fn send_devices(instance: &Instance) -> openaction::OpenActionResult<(
             "targets": core.get_targets(),
             "outputHardware": core.get_output_hardware_devices(),
             "inputHardware": core.get_input_hardware_devices(),
+            "filtersSupported": core.supports_filters(),
         })
     };
     instance.send_to_property_inspector(payload).await
@@ -372,7 +407,7 @@ pub async fn send_apps(instance: &Instance) -> openaction::OpenActionResult<()> 
             "apps": apps,
             // Lets the picker offer "focused application" only where it can actually work, and
             // show what it currently resolves to.
-            "focusId": deckweaver_core::FOCUSED_DEVICE_ID,
+            "focusId": FOCUSED_DEVICE_ID,
             "focusAvailable": core.is_focus_tracking_available(),
             "focusedApp": core.focused_app_name(),
         })
@@ -447,6 +482,20 @@ mod tests {
         assert_eq!(with_step(Some(7)).as_toggle_key().volume_step, Some(0));
         let switch = with_step(None).as_switch_key();
         assert_eq!((switch.volume_step, switch.is_switch_key), (Some(0), true));
+    }
+
+    #[test]
+    fn only_gain_keys_have_a_step() {
+        let filter = |filter: Option<&str>, step| ActionSettings {
+            filter: filter.map(str::to_string),
+            ..with_step(step)
+        };
+        assert_eq!(filter(None, None).filter_key_step(), 3);
+        assert_eq!(filter(Some("gain"), Some(-20)).filter_key_step(), -12);
+        assert_eq!(filter(Some("gain"), Some(0)).filter_key_step(), 0);
+        assert_eq!(filter(Some("bleep"), Some(5)).filter_key_step(), 0);
+        assert_eq!(filter(Some("noise"), None).filter_dial_step(), 1);
+        assert_eq!(filter(Some("noise"), Some(-4)).filter_dial_step(), 4);
     }
 
     #[test]

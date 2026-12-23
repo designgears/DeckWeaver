@@ -6,10 +6,11 @@
 use deckweaver_core::{
     action_dimensions as core_action_dimensions, ActionConfig as CoreActionConfig,
     ActionType as CoreActionType, ControllerKind, DeckWeaverCore as CoreEngine,
-    Device as CoreDevice, DeviceType as CoreDeviceType, HardwareDevice as CoreHardwareDevice,
-    VERSION,
+    Device as CoreDevice, DeviceType as CoreDeviceType, FilterChange, FilterKind,
+    HardwareDevice as CoreHardwareDevice, Role, VERSION,
 };
 use pyo3::basic::CompareOp;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -171,11 +172,33 @@ impl ActionConfig {
         self.inner.button_overlay = value;
     }
 
-    /// Route toggle only: the target whose route from `device_id` the key flips.
+    /// Route toggle: the target whose route from `device_id` the key flips. Send app: the channel
+    /// the app goes to.
     #[setter]
     fn set_route_target_id(&mut self, value: Option<String>) {
         self.inner.route_target_id = value;
     }
+
+    /// Show whether the app in `device_id` plays into the channel in `route_target_id`.
+    fn use_send_app(&mut self) {
+        self.inner.role = Role::SendApp;
+    }
+
+    /// Show whether `device_id` is the system's default output or input.
+    fn use_default_device(&mut self, is_input: bool) {
+        self.inner.role = Role::DefaultDevice { is_input };
+    }
+
+    /// Show a filter of the device instead of its volume: "gain", "noise" or "bleep".
+    fn use_filter(&mut self, filter: &str) -> PyResult<()> {
+        self.inner.role = Role::Filter(filter_kind(filter)?);
+        Ok(())
+    }
+}
+
+fn filter_kind(filter: &str) -> PyResult<FilterKind> {
+    FilterKind::parse(filter)
+        .ok_or_else(|| PyValueError::new_err(format!("unknown filter {filter:?}")))
 }
 
 #[pyclass(from_py_object)]
@@ -596,6 +619,43 @@ impl DeckWeaverCore {
         self.inner.switch_input_hardware_device(source_id, node_id)
     }
 
+    /// Move an app, or the focused one, to a PipeWeaver channel.
+    fn send_app_to_channel(&self, app_id: &str, channel_id: &str) -> bool {
+        self.inner.send_app_to_channel(app_id, channel_id)
+    }
+
+    /// Make a PipeWeaver device, or hardware as `HARDWARE_DEVICE_PREFIX` and its name, the
+    /// system's default.
+    fn set_default_device(&self, device_id: &str, is_input: bool) -> bool {
+        self.inner.set_default_device(device_id, is_input)
+    }
+
+    /// Whether this PipeWeaver has filters, or None while it isn't connected.
+    fn supports_filters(&self) -> Option<bool> {
+        self.inner.supports_filters()
+    }
+
+    fn step_filter(&self, device_id: &str, step: i8, filter: &str) -> PyResult<bool> {
+        let change = FilterChange::Step(step);
+        Ok(self
+            .inner
+            .change_filter(device_id, filter_kind(filter)?, change))
+    }
+
+    fn toggle_filter(&self, device_id: &str, filter: &str) -> PyResult<bool> {
+        let change = FilterChange::Toggle;
+        Ok(self
+            .inner
+            .change_filter(device_id, filter_kind(filter)?, change))
+    }
+
+    fn enable_filter(&self, device_id: &str, enabled: bool, filter: &str) -> PyResult<bool> {
+        let change = FilterChange::Enable(enabled);
+        Ok(self
+            .inner
+            .change_filter(device_id, filter_kind(filter)?, change))
+    }
+
     fn get_action_device_name(&self, action_id: &str) -> Option<String> {
         self.inner.get_action_device_name(action_id)
     }
@@ -624,5 +684,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(action_dimensions, m)?)?;
     m.add("VERSION", VERSION)?;
     m.add("FOCUSED_DEVICE_ID", deckweaver_core::FOCUSED_DEVICE_ID)?;
+    m.add(
+        "HARDWARE_DEVICE_PREFIX",
+        deckweaver_core::HARDWARE_DEVICE_PREFIX,
+    )?;
     Ok(())
 }

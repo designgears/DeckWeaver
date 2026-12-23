@@ -17,6 +17,9 @@ It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamCon
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="44" alt="" /><br />[Slider](#sliders) | Two keys | A volume slider across two keys |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="44" alt="" /><br />[Route](#route-toggle) | Key | Turns the route from a source into a target on or off |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="44" alt="" /><br />[Switch](#output-and-input-switches) | Key | Moves an output or input to another physical device |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/default.png" width="44" alt="" /><br />[Default](#default-device) | Key | Makes a device the system's default output or input |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="44" alt="" /><br />[Filter](#filters) | Dial or key | Changes the gain, removes noise, or bleeps |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="44" alt="" /><br />[Send App](#send-app) | Key | Moves the app you're using to a PipeWeaver channel |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A knob, volume key or slider for one app, or for the app you're using |
 
 In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. Dials, volume keys and sliders control either kind.
@@ -90,6 +93,43 @@ Each key moves a PipeWeaver hardware channel to one physical device and disconne
 
 The device is remembered by name, so the key still works after a reboot or after you plug the device back in.
 
+### Default device
+
+| Not the default | Default output | Default input |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/default-output.png" width="110" alt="Headphones, not the default output" /> | <img src="docs/images/deck/default-output-on.png" width="110" alt="Music, the default output" /> | <img src="docs/images/deck/default-input.png" width="110" alt="Chat Mic, not the default input" /> |
+
+Apps that don't have a device of their own play into the system's default output and record from its default input. Each key sets one of them, and lights up while its device is the default.
+
+Choose a PipeWeaver channel or a device plugged into the computer. For input, choose a PipeWeaver virtual target, such as a mix for your calls, or a microphone.
+
+### Filters
+
+> [!NOTE]
+> Filters are new in PipeWeaver and not in a release yet. With 0.1.9 the key says "Update PipeWeaver".
+
+| Gain | Noise removal | Off |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/dial-gain.png" width="200" alt="Gain dial for Voice at plus 6 dB" /> | <img src="docs/images/deck/dial-noise.png" width="200" alt="Noise removal dial for Voice at 30 dB" /> | <img src="docs/images/deck/dial-noise-off.png" width="200" alt="Noise removal dial, switched off" /> |
+
+| Gain up | Gain down | Gain on or off | Noise removal | Bleep |
+|:---:|:---:|:---:|:---:|:---:|
+| <img src="docs/images/deck/gain-up.png" width="110" alt="Gain up key" /> | <img src="docs/images/deck/gain-down.png" width="110" alt="Gain down key" /> | <img src="docs/images/deck/gain-toggle.png" width="110" alt="Gain key, on" /> | <img src="docs/images/deck/noise-on.png" width="110" alt="Noise removal key, on" /> | <img src="docs/images/deck/bleep-on.png" width="110" alt="Bleep key, held" /> |
+
+- **Gain** makes a device louder or quieter, from −36 to +36 dB.
+- **Noise removal** takes the background noise out of a microphone. A dial changes how much.
+- **Bleep** plays a tone instead of the sound for as long as you hold the key.
+
+On a dial, turn to change the amount, and press or tap to switch the filter on or off. If the device doesn't have the filter yet, DeckWeaver adds it.
+
+### Send App
+
+| Send | Already there |
+|:---:|:---:|
+| <img src="docs/images/deck/send.png" width="110" alt="Send Browser to Music" /> | <img src="docs/images/deck/send-there.png" width="110" alt="Browser is playing in Music" /> |
+
+Moves an app to a PipeWeaver channel, such as Music or Chat. It moves the app you're using, or always the same one if you choose it. PipeWeaver remembers the channel, so the app plays there next time too.
+
 ### App volume
 
 | Dial | Volume | Mute | Slider |
@@ -145,8 +185,11 @@ You need:
 |---|---|---|
 | Device or app | All | What the action controls |
 | Mix | Knob | Starts the dial on mix A or B (OpenDeck only) |
-| Volume step | Knobs, keys, sliders | How far one step goes, 1–20% |
-| Repeat while held | Keys, sliders | Time between steps while you hold the key, 50–1000 ms |
+| System default | Default | Output or input |
+| Channel | Send App | Where the app goes |
+| Filter | Filter | Gain, noise removal or bleep |
+| Volume step | Knobs, keys, sliders | How far one step goes, 1–20%, or 1–12 dB for a filter |
+| Repeat while held | Volume keys, gain keys, sliders | Time between steps while you hold the key, 50–1000 ms |
 | Orientation | Sliders | Vertical or horizontal |
 | Icon | All but sliders | Your own icon instead of the standard one |
 | Volume percentage | Knobs | Shows or hides the number |
@@ -172,7 +215,7 @@ The settings follow OpenDeck's language and your light or dark theme.
 </picture>
 
 <details>
-<summary><b>More pictures:</b> slider, route, switch, app and the icon picker</summary>
+<summary><b>More pictures:</b> every other action and the icon picker</summary>
 
 **Slider**
 
@@ -195,6 +238,27 @@ The settings follow OpenDeck's language and your light or dark theme.
   <img src="docs/images/settings/output-light.png" width="900" alt="Output Switch settings: hardware output, the device to switch it to, and icon" />
 </picture>
 
+**Default Device**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/default-dark.png" />
+  <img src="docs/images/settings/default-light.png" width="900" alt="Default Device settings: output or input, the device, and icon" />
+</picture>
+
+**Filter**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/filter-dark.png" />
+  <img src="docs/images/settings/filter-light.png" width="900" alt="Filter settings: device, gain, noise or bleep, up, down or on and off, step, repeat while held, and icon" />
+</picture>
+
+**Send App**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/send-dark.png" />
+  <img src="docs/images/settings/send-light.png" width="900" alt="Send App settings: application, channel and icon" />
+</picture>
+
 **App Volume Knob**
 
 <picture>
@@ -215,7 +279,7 @@ The settings follow OpenDeck's language and your light or dark theme.
 
 StreamController shows the same actions with its own settings rows, and calls them "PipeWeaver Knob", "PipeWeaver Volume" and so on. A few things differ:
 
-- **Volume keys and sliders** use a signed volume step from −20 to 20. A positive step makes an up key or the top (or right) half of a slider, and a negative one makes a down key or the other half. On a volume key, `0` makes it a mute key.
+- **Volume keys and sliders** use a signed volume step from −20 to 20. A positive step makes an up key or the top (or right) half of a slider, and a negative one makes a down key or the other half. On a volume key, `0` makes it a mute key. A gain key works the same way from −12 to 12 dB, where `0` switches it on and off.
 - **Icons** come from StreamController's icon packs or your own image files.
 - **Language** is in the plugin's settings.
 
@@ -234,7 +298,7 @@ When an action has nothing to control, it says why:
 | <img src="docs/images/deck/notice-missing.png" width="110" alt="Device not found" /> | The chosen device isn't in PipeWeaver any more | Choose another device in the settings |
 | <img src="docs/images/deck/notice-silent.png" width="110" alt="No sound playing" /> | The chosen or focused app isn't playing anything | Nothing: the controls come back when it plays |
 
-App actions show "No audio server" if PipeWire or PulseAudio can't be reached.
+A filter shows "Update PipeWeaver" if your PipeWeaver has no filters, and Send App shows "Channel not found" if its channel is gone. App actions show "No audio server" if PipeWire or PulseAudio can't be reached.
 
 When you [open an issue](https://github.com/designgears/DeckWeaver/issues), include DeckWeaver's log from OpenDeck, after checking it for anything private. It's in this folder, in the file that starts with `com.designgears.deckweaver`:
 

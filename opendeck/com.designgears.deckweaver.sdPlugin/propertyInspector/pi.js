@@ -2,9 +2,9 @@
 //
 //   initInspector({ picker: "device", step: "key", meters: true })
 //
-//   picker      what the action controls: device, app, output, input or route
-//   step        how its volume step works: dial (size only), key (up, down or mute) or
-//               slider (which of the two keys this is)
+//   picker      what the action controls: device, app, output, input, route, default, send or filter
+//   step        how its volume step works: dial (size only), key (up, down or mute), slider (which
+//               of the two keys this is), or in dB, gain (a key) or gainDial
 //   mix, swap, meters, showVolume   rows that are simply there or not
 
 let page = {};
@@ -14,7 +14,13 @@ let settings = {};
 let icons = [];
 
 // What the plugin uses for a setting that was never stored.
-const DEFAULT_STEP = 5;
+const STEPS = {
+  dial: { initial: 5, max: 20, unit: "%" },
+  key: { initial: 5, max: 20, unit: "%" },
+  slider: { initial: 5, max: 20, unit: "%" },
+  gain: { initial: 3, max: 12, unit: " dB" },
+  gainDial: { initial: 1, max: 12, unit: " dB" },
+};
 const DEFAULT_REPEAT_MS = 400;
 const ICON_LIMIT = 120;
 
@@ -79,6 +85,20 @@ const GLYPHS = {
   up: glyph(`${SPEAKER}<path d="M15.5 12h7M19 8.5v7"/>`),
   down: glyph(`${SPEAKER}<path d="M15.5 12h7"/>`),
   mute: glyph(`${SPEAKER}<path d="m16 9 6 6M22 9l-6 6"/>`),
+  louder: glyph('<path d="m17 11-5-5-5 5M17 18l-5-5-5 5"/>'),
+  quieter: glyph('<path d="m7 6 5 5 5-5M7 13l5 5 5-5"/>'),
+  gain: glyph('<path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0"/>'),
+  noise: glyph('<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>'),
+  bleep: glyph(
+    '<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2zM14.5 8.5l-5 5M9.5 8.5l5 5"/>',
+  ),
+  power: glyph('<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/>'),
+  output: glyph(
+    '<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>',
+  ),
+  input: glyph(
+    '<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>',
+  ),
   refresh: glyph(
     '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
   ),
@@ -146,6 +166,12 @@ const ICON_ROW = `
     </div>
   </div>`;
 
+const FILTERS = [
+  ["gain", label("Gain", "ui.filter.gain"), GLYPHS.gain],
+  ["noise", label("Noise", "ui.filter.noise"), GLYPHS.noise],
+  ["bleep", label("Bleep", "ui.filter.bleep"), GLYPHS.bleep],
+];
+
 const PICKER_ROWS = {
   device: selectRow("device", "Device", "ui.device.title"),
   app: selectRow("app", "Application", "", "Apps are listed while they play sound."),
@@ -163,7 +189,38 @@ const PICKER_ROWS = {
       "ui.route_target.title",
       "Each press turns the route from this source into this target on or off.",
     ),
+  default:
+    choiceRow("defaultFor", label("System default", "ui.default_for.title"), [
+      ["output", label("Output", "ui.default_for.output"), GLYPHS.output],
+      ["input", label("Input", "ui.default_for.input"), GLYPHS.input],
+    ]) +
+    selectRow(
+      "defaultDevice",
+      "Device",
+      "ui.device.title",
+      label("Apps that don't have a device of their own use this one.", "ui.default_device.hint"),
+    ),
+  send:
+    selectRow("app", "Application", "ui.app.title") +
+    selectRow(
+      "channel",
+      "Channel",
+      "ui.channel.title",
+      label("PipeWeaver remembers it, so the app plays there next time too.", "ui.channel.hint"),
+    ),
+  filter: "",
 };
+
+// A dial has nothing to do for a bleep, which is on while a key is held.
+const filterRows = () =>
+  selectRow("device", "Device", "ui.device.title") +
+  choiceRow(
+    "filter",
+    label("Filter", "ui.filter.title"),
+    page.step === "gainDial" ? FILTERS.slice(0, 2) : FILTERS,
+  ) +
+  `<p class="hint" id="bleepHint">${label("Plays a tone instead of the sound while you hold the key.", "ui.filter.bleep_hint")}</p>
+  <p class="hint warning" id="filterWarning" hidden>${label("Filters need a newer version of PipeWeaver.", "ui.filter.unsupported")}</p>`;
 
 const STEP_CHOICES = {
   key: choiceRow("direction", "When pressed", [
@@ -175,8 +232,13 @@ const STEP_CHOICES = {
     ["up", "Top half"],
     ["down", "Bottom half"],
   ]),
-  dial: "",
+  gain: choiceRow("direction", "When pressed", [
+    ["up", "Up", GLYPHS.louder],
+    ["down", "Down", GLYPHS.quieter],
+    ["mute", label("On/off", "ui.gain.toggle"), GLYPHS.power],
+  ]),
 };
+const isDial = () => page.step === "dial" || page.step === "gainDial";
 
 function pageHtml() {
   const card = (...rows) => {
@@ -194,9 +256,14 @@ function pageHtml() {
   const stepRows =
     page.step &&
     `<div id="stepRows">
-      ${rangeRow("volumeStep", "Volume step", "ui.volume_step.title", { min: 1, max: 20, step: 1 })}
+      ${rangeRow(
+        "volumeStep",
+        page.picker === "filter" ? "Step" : "Volume step",
+        page.picker === "filter" ? "ui.filter_step.title" : "ui.volume_step.title",
+        { min: 1, max: STEPS[page.step].max, step: 1 },
+      )}
       ${
-        page.step === "dial"
+        isDial()
           ? ""
           : rangeRow(
               "holdRepeatMs",
@@ -213,7 +280,7 @@ function pageHtml() {
       <button type="button" id="refresh" class="refresh">${GLYPHS.refresh}Refresh</button>
     </header>
     <main>
-      ${card(PICKER_ROWS[page.picker], page.mix && mixRow)}
+      ${card(page.picker === "filter" ? filterRows() : PICKER_ROWS[page.picker], page.mix && mixRow)}
       ${card(
         STEP_CHOICES[page.step],
         stepRows,
@@ -228,7 +295,10 @@ function pageHtml() {
         // A slider has no room for an icon.
         page.step !== "slider" && ICON_ROW,
         page.step === "slider" && orientationRow,
-        page.showVolume && switchRow("showVolume", "Volume percentage", "ui.show_volume.title"),
+        page.showVolume &&
+          (page.picker === "filter"
+            ? switchRow("showVolume", "Number", "ui.show_amount.title")
+            : switchRow("showVolume", "Volume percentage", "ui.show_volume.title")),
         page.meters && switchRow("metersEnabled", "Level meter"),
       )}
     </main>`;
@@ -252,10 +322,10 @@ function onChoice(name, handler) {
 }
 
 // The value beside a range and the filled part of its track.
-const RANGE_UNITS = { volumeStep: "%", holdRepeatMs: " ms" };
+const rangeUnit = (id) => (id === "holdRepeatMs" ? " ms" : STEPS[page.step].unit);
 
 function showRange(input) {
-  byId(`${input.id}Value`).textContent = `${input.value}${RANGE_UNITS[input.id]}`;
+  byId(`${input.id}Value`).textContent = `${input.value}${rangeUnit(input.id)}`;
   input.style.setProperty("--fill", (input.value - input.min) / (input.max - input.min));
 }
 
@@ -291,6 +361,23 @@ function initInspector(options) {
   onChange("routeSource", (select) => saveSettings({ device_id: select.value || null, device_type: "source" }));
   onChange("routeTarget", (select) => saveSettings({ route_target_id: select.value || null }));
 
+  onChange("channel", (select) => saveSettings({ route_target_id: select.value || null }));
+  onChange("defaultDevice", (select) => {
+    const option = select.selectedOptions[0];
+    saveSettings({
+      device_id: select.value || null,
+      hardware_device_description: option?.dataset.description || null,
+    });
+  });
+  onChoice("defaultFor", (value) => {
+    saveSettings({ is_input: value === "input", device_id: null, hardware_device_description: null });
+    fillDefaults();
+  });
+  onChoice("filter", (value) => {
+    saveSettings({ filter: value });
+    updateVisibility();
+  });
+
   onChoice("mix", (value) => saveSettings({ source_mix: value }));
   onChoice("direction", saveStep);
   onChoice("orientation", (value) => {
@@ -308,8 +395,10 @@ function initInspector(options) {
 
   // Asks the plugin to send the device or app list again.
   byId("refresh").addEventListener("click", () => {
-    const event = page.picker === "app" ? "refreshApps" : "refreshDevices";
-    websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
+    const events = { app: ["refreshApps"], send: ["refreshDevices", "refreshApps"] };
+    for (const event of events[page.picker] || ["refreshDevices"]) {
+      websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
+    }
   });
   if (byId("iconPicker")) wireIconPicker();
   populateFromSettings();
@@ -324,15 +413,18 @@ function saveStep() {
 }
 
 function populateFromSettings() {
-  const step = settings.volume_step ?? DEFAULT_STEP;
-  if (page.step === "key" && step === 0) {
+  const initial = STEPS[page.step]?.initial;
+  const step = settings.volume_step ?? initial;
+  if ((page.step === "key" || page.step === "gain") && step === 0) {
     setChoice("direction", "mute");
   } else {
     setChoice("direction", step < 0 ? "down" : "up");
   }
   // Only a key can be a mute key. Anywhere else the plugin reads 0 as the default too.
-  setRange("volumeStep", Math.abs(step) || DEFAULT_STEP);
+  setRange("volumeStep", Math.abs(step) || initial);
   setRange("holdRepeatMs", settings.hold_repeat_ms ?? DEFAULT_REPEAT_MS);
+  setChoice("defaultFor", settings.is_input ? "input" : "output");
+  setChoice("filter", settings.filter || "gain");
   setChoice("mix", settings.source_mix === "B" ? "B" : "A");
   setChoice("orientation", settings.orientation === "horizontal" ? "horizontal" : "vertical");
   const check = (id, checked) => {
@@ -350,6 +442,13 @@ function updateVisibility() {
   // A target has no mix of its own to pick.
   if (byId("mixRow")) byId("mixRow").hidden = settings.device_type === "target";
   if (byId("stepRows")) byId("stepRows").hidden = getChoice("direction") === "mute";
+  if (page.picker === "filter" && page.step === "gain") {
+    // The other two filters are only on or off.
+    const isGain = getChoice("filter") === "gain";
+    byId("directionRow").hidden = !isGain;
+    byId("directionRow").closest(".card").hidden = !isGain;
+  }
+  if (byId("bleepHint")) byId("bleepHint").hidden = getChoice("filter") !== "bleep";
   if (page.step === "slider") {
     const horizontal = getChoice("orientation") === "horizontal";
     byId("direction-up").textContent = horizontal ? "Right half" : "Top half";
@@ -400,14 +499,56 @@ function fillDevices(id, devices, selectedId) {
   addDevices(byId(id), devices, selectedId);
 }
 
-function handleDevices({ available, sources = [], targets = [], inputHardware = [], outputHardware = [] }) {
+// The last list the plugin sent, for pages that show another part of it when a choice changes.
+let devices = {};
+
+// PipeWeaver's channels can be the default output, and its mixes the default input. Hardware is
+// saved by name, because PipeWeaver gives it a new id every time it appears.
+function fillDefaults() {
+  const { sources = [], targets = [], inputHardware = [], outputHardware = [] } = devices;
+  const isInput = settings.is_input === true;
+  const select = byId("defaultDevice");
+  resetSelect(select, "Select a device…");
+  const group = (title) => {
+    const element = document.createElement("optgroup");
+    element.label = title;
+    select.appendChild(element);
+    return element;
+  };
+  const channels = (isInput ? targets : sources).filter((device) => !device.is_physical);
+  if (channels.length) addDevices(group("PipeWeaver"), channels, settings.device_id);
+  const hardware = isInput ? inputHardware : outputHardware;
+  const hardwareGroup = group("Hardware");
+  for (const device of hardware) {
+    const id = `hw:${device.name || device.description || ""}`;
+    const name = device.description || device.name;
+    addOption(hardwareGroup, id, name, id === settings.device_id).dataset.description = name || "";
+  }
+  // One that is unplugged stays selected.
+  if (settings.device_id?.startsWith("hw:") && select.value !== settings.device_id) {
+    const name = settings.hardware_device_description || settings.device_id.slice(3);
+    addOption(hardwareGroup, settings.device_id, `${name} · not connected`, true).dataset.description = name;
+  }
+}
+
+function handleDevices(payload) {
+  const { available, sources = [], targets = [], inputHardware = [], outputHardware = [] } = payload;
+  devices = payload;
   if (!available) {
     setStatus("PipeWeaver is not running on localhost:14565", "error");
     return;
   }
   setStatus("Connected to PipeWeaver", "ok");
 
-  if (page.picker === "device") {
+  if (byId("filterWarning")) byId("filterWarning").hidden = payload.filtersSupported !== false;
+
+  if (page.picker === "default") {
+    fillDefaults();
+  } else if (page.picker === "send") {
+    const channels = sources.filter((device) => !device.is_physical);
+    resetSelect(byId("channel"), "Select a channel…");
+    addDevices(byId("channel"), channels, settings.route_target_id);
+  } else if (page.picker === "device" || page.picker === "filter") {
     const select = byId("device");
     resetSelect(select, "Select a device…");
     for (const [title, type, devices] of [
@@ -455,7 +596,8 @@ function handleApps(payload) {
   }
   const apps = payload.apps || [];
   const count = apps.length === 1 ? "1 app is" : `${apps.length || "No"} apps are`;
-  setStatus(`${count} playing sound`, apps.length ? "ok" : "idle");
+  // Where the app goes to a channel, whether PipeWeaver is there matters more.
+  if (page.picker !== "send") setStatus(`${count} playing sound`, apps.length ? "ok" : "idle");
 
   const select = byId("app");
   if (!select) return;
@@ -465,7 +607,9 @@ function handleApps(payload) {
   // desktop where it would silently never resolve.
   if (payload.focusAvailable && payload.focusId) {
     const now = payload.focusedApp ? ` (now ${payload.focusedApp})` : "";
-    addOption(select, payload.focusId, `Focused application${now}`, payload.focusId === settings.device_id);
+    // What a send key uses until an app is chosen.
+    const chosen = settings.device_id || (page.picker === "send" ? payload.focusId : null);
+    addOption(select, payload.focusId, `Focused application${now}`, payload.focusId === chosen);
   }
 
   for (const app of apps) {

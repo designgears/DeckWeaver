@@ -5,16 +5,18 @@ mod config;
 mod core;
 mod devices;
 mod dimensions;
+mod filters;
 mod focus;
 mod icon_loader;
 mod meter;
 mod pulse;
 mod render;
 
-pub use action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon};
+pub use action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon, Role};
+pub use filters::{FilterChange, FilterKind, FilterView};
 pub use config::{mute_profile_muted, populate_common_fields};
 pub use core::{DeckWeaverCore, PendingUpdate, DEFAULT_PORT, VERSION};
-pub use devices::{Device, DeviceColor, DeviceType, HardwareDevice, Status};
+pub use devices::{Device, DeviceColor, DeviceType, HARDWARE_DEVICE_PREFIX, HardwareDevice, Status};
 pub use dimensions::{
     action_dimensions, ControllerKind, ENCODER_ICON_SIZE, ENCODER_STRIP_HEIGHT,
     ENCODER_STRIP_WIDTH, KEYPAD_SIZE,

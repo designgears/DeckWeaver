@@ -78,6 +78,10 @@ pub struct AppStream {
     /// Sink each of those inputs plays into, parallel to `indices`. Needed to open a peak meter
     /// on the right monitor source.
     sinks: Vec<u32>,
+    /// Names of those sinks, empty for one that is not known yet.
+    sink_names: Vec<String>,
+    /// PipeWire's id of each stream, parallel to `indices`. PipeWeaver lists apps by it.
+    pub nodes: Vec<Option<u32>>,
     /// Process ids behind those streams. Used to match an app to the focused window, which
     /// reports the pid of the process that owns the window.
     pub pids: Vec<u32>,
@@ -108,25 +112,16 @@ impl AppStream {
     /// PipeWeaver-specific fields have no meaning for an app stream and stay `None`.
     pub fn to_device(&self) -> Device {
         Device {
-            id: self.device_id(),
-            name: self.name.clone(),
-            // Apps feed audio in, which is what the source styling in the renderers is for.
-            device_type: DeviceType::Source,
-            is_physical: false,
             volume: self.volume,
             is_muted: self.is_muted,
-            color: None,
-            source_mix_a_volume: None,
-            source_mix_b_volume: None,
-            source_mix_a_muted: None,
-            source_mix_b_muted: None,
-            source_mute_a_all: None,
-            source_mute_b_all: None,
-            source_mute_a_target_count: None,
-            source_mute_b_target_count: None,
-            source_volumes_linked: None,
-            target_mix_b: None,
+            // Apps feed audio in, which is what the source styling in the renderers is for.
+            ..Device::plain(self.device_id(), self.name.clone(), DeviceType::Source)
         }
+    }
+
+    /// Whether everything this app plays goes into the sink of this name.
+    pub fn plays_into(&self, sink: &str) -> bool {
+        !self.sink_names.is_empty() && self.sink_names.iter().all(|name| name == sink)
     }
 }
 
@@ -252,6 +247,7 @@ enum Command {
     AdjustVolume { key: String, delta: i16 },
     SetMute { key: String, muted: bool },
     ToggleMute { key: String },
+    Move { indices: Vec<u32>, sink: String },
     Stop,
 }
 
@@ -463,6 +459,11 @@ impl PulseBackend {
         });
     }
 
+    /// Play these streams into the sink of this name.
+    pub fn move_streams(&self, indices: Vec<u32>, sink: String) {
+        self.send(Command::Move { indices, sink });
+    }
+
     /// Concrete app key an action's device id acts on right now. Resolves the focus sentinel, so
     /// a press lands on whatever is focused at that moment rather than on a stale target.
     pub fn resolve_key(
@@ -608,6 +609,11 @@ fn run_session(
                             info.index,
                             SinkMeta {
                                 name: sink_display_name(info),
+                                sink_name: info
+                                    .name
+                                    .as_ref()
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_default(),
                                 monitor_source: info
                                     .monitor_source_name
                                     .as_ref()
@@ -715,6 +721,8 @@ impl<T> Query<T> {
 struct SinkMeta {
     /// Display name, the PipeWeaver channel when one is in use.
     name: String,
+    /// The name the sound server knows it by.
+    sink_name: String,
     /// Name of the sink's monitor source, which is where a per-stream peak meter has to record
     /// from. `None` for the rare sink that has no monitor.
     monitor_source: Option<String>,
@@ -953,6 +961,7 @@ struct RawStream {
     name: String,
     index: u32,
     sink: u32,
+    node: Option<u32>,
     pid: Option<u32>,
     channels: u8,
     volume: u8,
@@ -1006,6 +1015,9 @@ impl RawStream {
             name,
             index: info.index,
             sink: info.sink,
+            node: props
+                .get_str("object.id")
+                .and_then(|id| id.trim().parse().ok()),
             pid,
             channels: info.volume.len(),
             volume: volume_to_percent(info.volume.avg()),
@@ -1064,6 +1076,11 @@ fn clean_binary(binary: &str) -> String {
         .to_string()
 }
 
+/// Name of the sink PipeWeaver makes for a channel.
+pub fn channel_sink_name(channel: &str) -> String {
+    format!("pipeweaver_{}", channel.to_lowercase().replace(' ', "_"))
+}
+
 /// Label for the channel an app plays into.
 ///
 /// PipeWeaver names its virtual sinks `pipeweaver_<channel>`, which is an implementation detail
@@ -1112,10 +1129,14 @@ fn aggregate_with_sinks(raw: Vec<RawStream>, sinks: &HashMap<u32, SinkMeta>) -> 
     let mut order: Vec<String> = Vec::new();
 
     for stream in raw {
+        let sink = sinks.get(&stream.sink);
+        let sink_name = sink.map_or(String::new(), |sink| sink.sink_name.clone());
         match by_key.get_mut(&stream.key) {
             Some(existing) => {
                 existing.indices.push(stream.index);
                 existing.sinks.push(stream.sink);
+                existing.sink_names.push(sink_name);
+                existing.nodes.push(stream.node);
                 if let Some(pid) = stream.pid {
                     existing.pids.push(pid);
                 }
@@ -1139,13 +1160,15 @@ fn aggregate_with_sinks(raw: Vec<RawStream>, sinks: &HashMap<u32, SinkMeta>) -> 
                         name: stream.name,
                         indices: vec![stream.index],
                         sinks: vec![stream.sink],
+                        sink_names: vec![sink_name],
+                        nodes: vec![stream.node],
                         pids: stream.pid.into_iter().collect(),
                         channels: stream.channels,
                         volume: stream.volume,
                         is_muted: stream.muted,
                         icon_name: stream.icon_name,
                         steam_app_id: stream.steam_app_id,
-                        routed_to: sinks.get(&stream.sink).map(|s| s.name.clone()),
+                        routed_to: sink.map(|sink| sink.name.clone()),
                     },
                 );
             }
@@ -1310,6 +1333,13 @@ fn apply(
         | Command::AdjustVolume { key, .. }
         | Command::SetMute { key, .. }
         | Command::ToggleMute { key } => key,
+        Command::Move { indices, sink } => {
+            let mut introspect = context.introspect();
+            for &index in indices {
+                introspect.move_sink_input_by_name(index, sink, None);
+            }
+            return;
+        }
         Command::Stop => return,
     };
     // Only this thread writes the snapshot, and nothing below waits on the server.
@@ -1327,7 +1357,7 @@ fn apply(
         }
         Command::SetMute { muted, .. } => (None, Some(muted)),
         Command::ToggleMute { .. } => (None, Some(!app.is_muted)),
-        Command::Stop => return,
+        Command::Move { .. } | Command::Stop => return,
     };
 
     if let Some(volume) = volume {
@@ -1375,6 +1405,7 @@ mod tests {
             name: name.to_string(),
             index,
             sink: 1,
+            node: None,
             pid: Some(1000 + index),
             channels: 2,
             volume,
@@ -1563,11 +1594,25 @@ mod tests {
             1u32,
             SinkMeta {
                 name: "Browser".to_string(),
+                sink_name: "pipeweaver_browser".to_string(),
                 monitor_source: None,
             },
         )]);
         let apps = aggregate_with_sinks(vec![raw("msedge", "Microsoft Edge", 1, 50, false)], &sinks);
         assert_eq!(apps[0].routed_to.as_deref(), Some("Browser"));
+        assert!(apps[0].plays_into("pipeweaver_browser"));
+
+        // One tab still playing elsewhere: the app isn't all there yet.
+        let mut elsewhere = raw("msedge", "Microsoft Edge", 2, 50, false);
+        elsewhere.sink = 9;
+        let here = raw("msedge", "Microsoft Edge", 1, 50, false);
+        let apps = aggregate_with_sinks(vec![here, elsewhere], &sinks);
+        assert!(!apps[0].plays_into("pipeweaver_browser"));
+    }
+
+    #[test]
+    fn channel_sinks_are_named_like_pipeweaver_names_them() {
+        assert_eq!(channel_sink_name("Voice Chat"), "pipeweaver_voice_chat");
     }
 
     /// The sink list is read on its own slower cadence, so the first frames can arrive before it.
