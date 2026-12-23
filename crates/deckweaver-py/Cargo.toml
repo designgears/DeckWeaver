@@ -13,5 +13,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 deckweaver-core = { path = "../deckweaver-core" }
-pyo3 = { version = "0.27", features = ["extension-module", "abi3", "abi3-py311"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3", "abi3-py311"] }
 pyo3-log = "0.13"

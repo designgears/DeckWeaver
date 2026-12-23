@@ -80,7 +80,7 @@ impl Glyph {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="{hex}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}{paths}</svg>"#
         );
-        match usvg::Tree::from_str(&svg, &usvg::Options::default()) {
+        match usvg::Tree::from_str(&svg, &Default::default(), &Default::default()) {
             Ok(tree) => {
                 let scale = size / VIEW_BOX;
                 let transform = Transform::from_translate(cx - size * 0.5, cy - size * 0.5)

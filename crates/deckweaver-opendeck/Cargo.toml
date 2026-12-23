@@ -15,10 +15,10 @@ path = "src/main.rs"
 deckweaver-core = { path = "../deckweaver-core" }
 openaction = "2.6"
 anyhow = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 log = "0.4"
 once_cell = "1.21"
-parking_lot = "0.12"
+parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 simplelog = "0.12"
