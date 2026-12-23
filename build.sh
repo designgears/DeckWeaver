@@ -86,18 +86,21 @@ OD_PLUGIN_ROOT="target/opendeck/com.designgears.deckweaver.sdPlugin"
 OD_BIN_DIR="$OD_PLUGIN_ROOT/$HOST_TRIPLE/bin"
 echo "DeckWeaver $VERSION"
 
+# Both plugins in one cargo call: their final link-time optimisation takes about a minute each and
+# uses one core, so together they take little longer than one.
+PACKAGES=()
+[ "$BUILD_SC" = true ] && PACKAGES+=(-p deckweaver-py)
+[ "$BUILD_OD" = true ] && PACKAGES+=(-p deckweaver-opendeck)
+echo "Building for $HOST_TRIPLE: ${PACKAGES[*]}"
+cargo build "${PACKAGES[@]}" "${CARGO_FLAGS[@]}"
+
 if [ "$BUILD_SC" = true ]; then
-  echo "Building StreamController extension (PyO3)..."
-  cargo build -p deckweaver-py "${CARGO_FLAGS[@]}"
   mkdir -p deckweaver
   cp "target/$TARGET_SUBDIR/libdeckweaver.so" deckweaver/_core.abi3.so
   echo "StreamController extension: deckweaver/_core.abi3.so"
 fi
 
 if [ "$BUILD_OD" = true ]; then
-  echo "Building OpenDeck plugin binary for $HOST_TRIPLE..."
-  cargo build -p deckweaver-opendeck "${CARGO_FLAGS[@]}"
-
   # Must follow the build: the generator reads the fontawesome-free-pack sources out of the
   # cargo registry, and cargo only extracts them once something actually needs the crate. The
   # manifest is a property-inspector asset fetched at runtime, never a build input, so

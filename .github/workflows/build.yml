@@ -3,6 +3,7 @@
 #   push a tag v<VERSION>        builds VERSION and publishes a GitHub release with the files; notes list the merged PRs
 #                                and the issues closed since the previous tag (scripts/release-notes.sh)
 #   push to main, pull request   builds and tests; the files are kept as a workflow artifact, no release
+#   twice a week                 the same as a push to main, to keep the dependency cache (see "Dependency cache" below)
 #   Actions > Build > Run        builds; "version" names it (default from git describe, e.g. 0.8.1-8-ge50c4f1), "release" also
 #                                publishes v<version>
 #
@@ -15,6 +16,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  schedule:
+    - cron: '23 4 * * 1,4'
   workflow_dispatch:
     inputs:
       version:
@@ -67,7 +70,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Dependency cache
+        # A tag can only use a cache saved on main, so releases are fast as long as main has one. GitHub deletes a cache
+        # nobody used for 7 days, and a new Rust version needs a new one; the scheduled runs take care of both. A cache
+        # saved on a tag is of no use to any other run.
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: Host packages
         # the core links against libpulse for app stream control
