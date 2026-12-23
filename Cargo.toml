@@ -10,7 +10,7 @@ members = [
 version = "0.0.0"
 edition = "2024"
 authors = ["DesignGears"]
-license = "GPL-2.0-only"
+license = "GPL-3.0-only"
 repository = "https://github.com/designgears/DeckWeaver"
 
 [workspace.dependencies]

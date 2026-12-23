@@ -296,4 +296,4 @@ git push origin v1.2.3
 
 ## Credits and licence
 
-DeckWeaver is free software; see [LICENSE](LICENSE). It uses the Inter typeface and icons from Font Awesome and Lucide, which are listed with the libraries it builds on in [attribution.json](attribution.json).
+DeckWeaver is free software under the [GNU GPL, version 3](LICENSE). It uses the Inter typeface and icons from Font Awesome and Lucide, which are listed with the libraries it builds on in [attribution.json](attribution.json).
