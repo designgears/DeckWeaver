@@ -2,31 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DeckWeaver Input Switch</title>
   <link rel="stylesheet" href="pi.css" />
   <script src="pi.js"></script>
 </head>
-<body class="pi">
-  <div id="status" class="status">Connecting…</div>
-
-  <div id="iconPickerMount"></div>
-
-  <section class="section">
-    <label class="field-label" for="outputDevice">Hardware input source</label>
-    <select id="outputDevice"></select>
-  </section>
-
-  <section class="section">
-    <label class="field-label" for="physicalDevice">Physical input device</label>
-    <select id="physicalDevice"></select>
-  </section>
-
-  <footer class="pi-footer">
-    <button id="refresh" type="button" class="btn-secondary">Refresh devices</button>
-  </footer>
-
+<body>
   <script>
-    initSourceSwitchInspector({ inputMode: true });
+    initInspector({ picker: "input" });
   </script>
 </body>
 </html>

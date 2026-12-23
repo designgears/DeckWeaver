@@ -1,37 +1,27 @@
-const ICON_PICKER_HTML = `
-<section class="section">
-  <div class="field-label-row">
-    <label class="field-label" for="iconComboboxSearch">Icon</label>
-    <button type="button" id="clearIcon" class="btn-link">Clear</button>
-  </div>
-  <div class="icon-combobox" id="iconCombobox">
-    <button type="button" class="icon-combobox-trigger" id="iconComboboxTrigger" aria-haspopup="listbox" aria-expanded="false">
-      <span class="icon-combobox-preview" id="iconComboboxPreview" aria-hidden="true"></span>
-      <span class="icon-combobox-text" id="iconComboboxText">Choose an icon…</span>
-    </button>
-    <div class="icon-combobox-panel" id="iconComboboxPanel" hidden>
-      <input type="search" id="iconComboboxSearch" placeholder="Search icons…" autocomplete="off" />
-      <ul class="icon-combobox-list" id="iconComboboxList" role="listbox"></ul>
-    </div>
-  </div>
-</section>
-`;
+// Settings panel shared by every action. A page only says which rows it has:
+//
+//   initInspector({ picker: "device", step: "key", meters: true })
+//
+//   picker      what the action controls: device, app, output, input or route
+//   step        how its volume step works: dial (size only), key (up, down or mute) or
+//               slider (which of the two keys this is)
+//   mix, swap, meters, showVolume   rows that are simply there or not
 
-const ICON_LIST_LIMIT = 120;
-
+let page = {};
 let websocket = null;
 let uuid = null;
-let actionInfo = null;
 let settings = {};
-let faIcons = [];
-let faIconsLoaded = false;
-let iconComboboxOpen = false;
+let icons = [];
+
+// What the plugin uses for a setting that was never stored.
+const DEFAULT_STEP = 5;
+const DEFAULT_REPEAT_MS = 400;
+const ICON_LIMIT = 120;
 
 function connectElgatoStreamDeckSocket(inPort, inUUID, inRegisterEvent, inInfo, inActionInfo) {
   uuid = inUUID;
-  actionInfo = JSON.parse(inActionInfo || "{}");
   localize(inInfo);
-  settings = actionInfo.payload?.settings || {};
+  settings = JSON.parse(inActionInfo || "{}").payload?.settings || {};
   websocket = new WebSocket(`ws://127.0.0.1:${inPort}`);
   websocket.onopen = () => {
     websocket.send(JSON.stringify({ event: inRegisterEvent, uuid: inUUID }));
@@ -79,290 +69,216 @@ function saveSettings(next) {
   websocket?.send(JSON.stringify({ event: "setSettings", context: uuid, payload: settings }));
 }
 
-function setStatus(text, isError = false) {
-  const el = document.getElementById("status");
-  if (!el) return;
-  el.textContent = text;
-  el.classList.toggle("error", isError);
+const glyph = (paths) =>
+  `<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+
+// From Lucide (https://lucide.dev, ISC licence), the same ones the keys show.
+const SPEAKER =
+  '<path fill="currentColor" d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/>';
+const GLYPHS = {
+  up: glyph(`${SPEAKER}<path d="M15.5 12h7M19 8.5v7"/>`),
+  down: glyph(`${SPEAKER}<path d="M15.5 12h7"/>`),
+  mute: glyph(`${SPEAKER}<path d="m16 9 6 6M22 9l-6 6"/>`),
+  refresh: glyph(
+    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
+  ),
+};
+
+// Rows. `key` names a string in the bundled locales/ files.
+const label = (text, key) => `<span${key ? ` data-i18n="${key}"` : ""}>${text}</span>`;
+
+const selectRow = (id, text, key, hint = "") => `
+  <div class="field">
+    <label class="label" for="${id}">${label(text, key)}</label>
+    <select id="${id}"><option value="">Not available yet</option></select>
+    ${hint && `<p class="hint">${hint}</p>`}
+  </div>`;
+
+const rangeRow = (id, text, key, { min, max, step }, hint = "") => `
+  <div class="field">
+    <div class="label-row">
+      <label class="label" for="${id}">${label(text, key)}</label>
+      <output id="${id}Value" for="${id}"></output>
+    </div>
+    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" />
+    ${hint && `<p class="hint">${hint}</p>`}
+  </div>`;
+
+const switchRow = (id, text, key) => `
+  <label class="switch-row" for="${id}">
+    ${label(text, key)}
+    <input id="${id}" type="checkbox" role="switch" />
+  </label>`;
+
+// One choice out of a few, as [value, text, glyph].
+const choiceRow = (name, text, options) => `
+  <fieldset class="field" id="${name}Row">
+    <legend class="label">${text}</legend>
+    <div class="choice" data-choice="${name}">
+      ${options
+        .map(
+          ([value, optionText, icon = ""]) => `
+        <label>
+          <input type="radio" name="${name}" value="${value}" />
+          <span class="choice-face">${icon}<span id="${name}-${value}">${optionText}</span></span>
+        </label>`,
+        )
+        .join("")}
+    </div>
+  </fieldset>`;
+
+const ICON_ROW = `
+  <div class="field">
+    <div class="label-row">
+      <span class="label" id="iconLabel">Icon</span>
+      <button type="button" id="clearIcon" class="link">Clear</button>
+    </div>
+    <div class="icon-picker" id="iconPicker">
+      <button type="button" class="icon-trigger" id="iconTrigger" aria-labelledby="iconLabel iconName" aria-expanded="false">
+        <span class="icon-preview" id="iconPreview" aria-hidden="true"></span>
+        <span class="icon-name" id="iconName"></span>
+      </button>
+      <div class="icon-panel" id="iconPanel" hidden>
+        <input type="search" id="iconSearch" placeholder="Search icons…" aria-label="Search icons" autocomplete="off" />
+        <div class="icon-grid" id="iconGrid"></div>
+        <p class="hint" id="iconHint"></p>
+      </div>
+    </div>
+  </div>`;
+
+const PICKER_ROWS = {
+  device: selectRow("device", "Device", "ui.device.title"),
+  app: selectRow("app", "Application", "", "Apps are listed while they play sound."),
+  output:
+    selectRow("switchDevice", "Hardware output", "ui.output_device.title") +
+    selectRow("physicalDevice", "Switch it to", "ui.physical_device.title"),
+  input:
+    selectRow("switchDevice", "Hardware input", "ui.input_device.title") +
+    selectRow("physicalDevice", "Switch it to", "ui.physical_input_device.title"),
+  route:
+    selectRow("routeSource", "Source", "ui.route_source.title") +
+    selectRow(
+      "routeTarget",
+      "Target",
+      "ui.route_target.title",
+      "Each press turns the route from this source into this target on or off.",
+    ),
+};
+
+const STEP_CHOICES = {
+  key: choiceRow("direction", "When pressed", [
+    ["up", "Up", GLYPHS.up],
+    ["down", "Down", GLYPHS.down],
+    ["mute", "Mute", GLYPHS.mute],
+  ]),
+  slider: choiceRow("direction", "This key is the", [
+    ["up", "Top half"],
+    ["down", "Bottom half"],
+  ]),
+  dial: "",
+};
+
+function pageHtml() {
+  const card = (...rows) => {
+    const content = rows.filter(Boolean).join("");
+    return content && `<section class="card">${content}</section>`;
+  };
+  const orientationRow = choiceRow("orientation", "Orientation", [
+    ["vertical", "Vertical"],
+    ["horizontal", "Horizontal"],
+  ]);
+  const mixRow = choiceRow("mix", "Mix", [
+    ["A", "A"],
+    ["B", "B"],
+  ]);
+  const stepRows =
+    page.step &&
+    `<div id="stepRows">
+      ${rangeRow("volumeStep", "Volume step", "ui.volume_step.title", { min: 1, max: 20, step: 1 })}
+      ${
+        page.step === "dial"
+          ? ""
+          : rangeRow(
+              "holdRepeatMs",
+              "Repeat while held",
+              "",
+              { min: 50, max: 1000, step: 50 },
+              label("Time between steps while the key is held. Lower is faster.", "ui.hold_repeat.subtitle"),
+            )
+      }
+    </div>`;
+  return `
+    <header>
+      <p class="status" id="status" role="status">Connecting…</p>
+      <button type="button" id="refresh" class="refresh">${GLYPHS.refresh}Refresh</button>
+    </header>
+    <main>
+      ${card(PICKER_ROWS[page.picker], page.mix && mixRow)}
+      ${card(
+        STEP_CHOICES[page.step],
+        stepRows,
+        page.swap &&
+          switchRow(
+            "swapPressAndTap",
+            "Tap the strip to mute, press the dial to switch the mute target",
+            "ui.swap_press_and_tap.title",
+          ),
+      )}
+      ${card(
+        ICON_ROW,
+        page.step === "slider" && orientationRow,
+        page.showVolume && switchRow("showVolume", "Volume percentage", "ui.show_volume.title"),
+        page.meters && switchRow("metersEnabled", "Level meter"),
+      )}
+    </main>`;
 }
 
-// Empty a picker down to its "nothing selected" entry.
-function resetSelect(select, placeholder) {
-  select.innerHTML = "";
-  const empty = document.createElement("option");
-  empty.value = "";
-  empty.textContent = placeholder;
-  select.appendChild(empty);
-}
-
-function populateDeviceSelect(select, devices, selectedId) {
-  resetSelect(select, "Select a device…");
-  for (const device of devices) {
-    const option = document.createElement("option");
-    option.value = device.id;
-    option.textContent = `${device.name} (${device.id})`;
-    option.dataset.deviceType = device.device_type === "Source" ? "source" : "target";
-    if (device.id === selectedId) option.selected = true;
-    select.appendChild(option);
-  }
-}
-
-function mountIconPicker() {
-  const mount = document.getElementById("iconPickerMount");
-  if (!mount) return;
-  mount.innerHTML = ICON_PICKER_HTML;
-  updateClearIconButton();
-}
-
-function whiteIconNode(svg, size) {
-  const wrap = document.createElement("span");
-  if (!svg) return wrap;
-  wrap.innerHTML = svg.replace(/currentColor/g, "#ffffff");
-  const svgEl = wrap.querySelector("svg");
-  if (svgEl) {
-    svgEl.setAttribute("width", String(size));
-    svgEl.setAttribute("height", String(size));
-  }
-  return wrap;
-}
-
-function iconBySlug(slug) {
-  return faIcons.find((icon) => icon.slug === slug) || null;
-}
-
-function iconSearchText(icon) {
-  return `${icon.label} ${icon.slug}`.toLowerCase();
-}
-
-function filteredIcons(query) {
-  const normalized = query.trim().toLowerCase();
-  const matches = normalized
-    ? faIcons.filter((icon) => iconSearchText(icon).includes(normalized))
-    : faIcons;
-  return matches.slice(0, ICON_LIST_LIMIT);
-}
-
-function setSelectedIconDisplay(slug) {
-  const preview = document.getElementById("iconComboboxPreview");
-  const text = document.getElementById("iconComboboxText");
-  if (!preview || !text) return;
-
-  preview.replaceChildren();
-  if (!slug) {
-    text.textContent = "Choose an icon…";
-    updateClearIconButton();
-    return;
-  }
-
-  const icon = iconBySlug(slug);
-  if (icon?.svg) preview.appendChild(whiteIconNode(icon.svg, 20));
-  text.textContent = icon?.label || slug.split("/").pop()?.replace(/-/g, " ") || slug;
-  updateClearIconButton();
-}
-
-function updateClearIconButton() {
-  const clear = document.getElementById("clearIcon");
-  if (!clear) return;
-  const hasIcon = Boolean(settings.icon_fa);
-  clear.disabled = !hasIcon;
-}
-
-function selectIcon(icon) {
-  if (!icon) return;
-  saveSettings({ icon_fa: icon.slug, icon_path: null });
-  setSelectedIconDisplay(icon.slug);
-  closeIconCombobox();
-}
-
-function renderIconComboboxList() {
-  const list = document.getElementById("iconComboboxList");
-  const search = document.getElementById("iconComboboxSearch");
-  if (!list || !search || !faIconsLoaded) return;
-
-  const query = search.value || "";
-  const icons = filteredIcons(query);
-  list.replaceChildren();
-
-  if (icons.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "icon-combobox-empty";
-    empty.textContent = query.trim() ? "No matching icons" : "No icons available";
-    list.appendChild(empty);
-    return;
-  }
-
-  const selected = settings.icon_fa || "";
-  for (const icon of icons) {
-    const item = document.createElement("li");
-    item.className = "icon-combobox-option";
-    item.role = "option";
-    item.dataset.slug = icon.slug;
-    if (icon.slug === selected) item.classList.add("active");
-    item.appendChild(whiteIconNode(icon.svg, 18));
-    const label = document.createElement("span");
-    label.textContent = icon.label;
-    item.appendChild(label);
-    item.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-      selectIcon(icon);
-    });
-    list.appendChild(item);
-  }
-
-  if (!query.trim() && faIcons.length > icons.length) {
-    const hint = document.createElement("li");
-    hint.className = "icon-combobox-empty";
-    hint.textContent = `Showing ${icons.length} of ${faIcons.length} icons — type to search the full library`;
-    list.appendChild(hint);
-  }
-}
-
-function openIconCombobox() {
-  const panel = document.getElementById("iconComboboxPanel");
-  const trigger = document.getElementById("iconComboboxTrigger");
-  const search = document.getElementById("iconComboboxSearch");
-  if (!panel || !trigger || !search) return;
-  panel.hidden = false;
-  trigger.setAttribute("aria-expanded", "true");
-  iconComboboxOpen = true;
-  search.value = "";
-  renderIconComboboxList();
-  search.focus();
-}
-
-function closeIconCombobox() {
-  const panel = document.getElementById("iconComboboxPanel");
-  const trigger = document.getElementById("iconComboboxTrigger");
-  if (!panel || !trigger) return;
-  panel.hidden = true;
-  trigger.setAttribute("aria-expanded", "false");
-  iconComboboxOpen = false;
-}
-
-async function loadFaIcons() {
-  if (faIconsLoaded) return;
-  try {
-    const response = await fetch("fontawesome-icons.json");
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    faIcons = await response.json();
-    faIconsLoaded = true;
-  } catch (error) {
-    setStatus(`Failed to load Font Awesome icons: ${error.message}`, true);
-  }
-}
-
-function wireFaIconPicker() {
-  mountIconPicker();
-
-  loadFaIcons().then(() => {
-    setSelectedIconDisplay(settings.icon_fa || null);
-  });
-
-  document.getElementById("iconComboboxTrigger")?.addEventListener("click", () => {
-    if (iconComboboxOpen) closeIconCombobox();
-    else openIconCombobox();
-  });
-
-  document.getElementById("iconComboboxSearch")?.addEventListener("input", renderIconComboboxList);
-  document.getElementById("iconComboboxSearch")?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeIconCombobox();
-    }
-  });
-
-  document.getElementById("clearIcon")?.addEventListener("click", () => {
-    saveSettings({ icon_fa: null, icon_path: null });
-    setSelectedIconDisplay(null);
-    renderIconComboboxList();
-  });
-
-  document.addEventListener("mousedown", (event) => {
-    const combobox = document.getElementById("iconCombobox");
-    if (!iconComboboxOpen || !combobox) return;
-    if (!combobox.contains(event.target)) closeIconCombobox();
-  });
-}
-
-// An empty or unreadable box means "use the default" (null), never 0: on a volume key 0 is a mute
-// toggle, so clearing the field must not quietly turn the key into one. Typed values are clamped
-// to the input's own min/max, which the browser does not enforce on typed input.
-function clampedNumber(input) {
-  if (input.value.trim() === "") return null;
-  const value = Math.round(Number(input.value));
-  if (!Number.isFinite(value)) return null;
-  const min = input.min === "" ? -Infinity : Number(input.min);
-  const max = input.max === "" ? Infinity : Number(input.max);
-  return Math.min(max, Math.max(min, value));
-}
-
-function volumeStepFromInput(input) {
-  const value = clampedNumber(input);
-  if (value !== null) input.value = String(value);
-  return value;
-}
-
-// Out-of-range values are clamped here too: the plugin reads this as an unsigned 32-bit number,
-// and a value it cannot read would make the whole action's settings fail to load.
-function holdRepeatFromInput(input) {
-  const value = clampedNumber(input);
-  input.value = String(value ?? 400);
-  return value;
-}
-
-// Volume-step bounds and default for this page, set by its init call.
-let piOptions = {};
-// Fills this page's pickers from a "devices" message; each page's init picks its own.
-let handleDevices = populateActionDevices;
+const byId = (id) => document.getElementById(id);
 
 function onChange(id, handler) {
-  document.getElementById(id)?.addEventListener("change", (event) => handler(event.target));
+  byId(id)?.addEventListener("change", (event) => handler(event.target));
 }
 
-// Common to every page: the icon picker and the refresh button, which asks the plugin to resend
-// the device (or app) list.
-function initInspector(refreshEvent) {
-  wireFaIconPicker();
-  document.getElementById("refresh")?.addEventListener("click", () => {
-    websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event: refreshEvent } }));
-  });
+const choiceInputs = (name) => [...document.querySelectorAll(`input[name="${name}"]`)];
+const getChoice = (name) => choiceInputs(name).find((input) => input.checked)?.value;
+
+function setChoice(name, value) {
+  for (const input of choiceInputs(name)) input.checked = input.value === value;
 }
 
-// The volume and display rows shared by the device and app pages; a page wires only the rows it has.
-function wireVolumeInputs(options) {
-  piOptions = options;
-  onChange("volumeStep", (input) => saveSettings({ volume_step: volumeStepFromInput(input) }));
-  onChange("holdRepeatMs", (input) => saveSettings({ hold_repeat_ms: holdRepeatFromInput(input) }));
-  onChange("orientation", (input) => saveSettings({ orientation: input.value }));
-  onChange("sourceMix", (input) => saveSettings({ source_mix: input.value }));
-  onChange("metersEnabled", (input) => saveSettings({ meters_enabled: input.checked }));
-  onChange("showVolume", (input) => saveSettings({ show_volume: input.checked }));
-  onChange("swapPressAndTap", (input) => saveSettings({ swap_press_and_tap: input.checked }));
-  applyActionVisibility();
+function onChoice(name, handler) {
+  for (const input of choiceInputs(name)) input.addEventListener("change", () => handler(input.value));
 }
 
-function initActionInspector(options) {
-  initInspector("refreshDevices");
+// The value beside a range and the filled part of its track.
+const RANGE_UNITS = { volumeStep: "%", holdRepeatMs: " ms" };
+
+function showRange(input) {
+  byId(`${input.id}Value`).textContent = `${input.value}${RANGE_UNITS[input.id]}`;
+  input.style.setProperty("--fill", (input.value - input.min) / (input.max - input.min));
+}
+
+function setRange(id, value) {
+  const input = byId(id);
+  if (!input) return;
+  input.value = String(value);
+  showRange(input);
+}
+
+function initInspector(options) {
+  page = options;
+  document.body.insertAdjacentHTML("beforeend", pageHtml());
+
   onChange("device", (select) => {
     saveSettings({
       device_id: select.value || null,
       device_type: select.selectedOptions[0]?.dataset.deviceType || null,
     });
+    updateVisibility();
   });
-  wireVolumeInputs(options);
-}
-
-function initAppInspector(options) {
-  initInspector("refreshApps");
   onChange("app", (select) => saveSettings({ device_id: select.value || null, device_type: "source" }));
-  wireVolumeInputs(options);
-}
-
-function initSourceSwitchInspector({ inputMode }) {
-  initInspector("refreshDevices");
-  handleDevices = (payload) => populateSwitchDevices(payload, inputMode);
-  onChange("outputDevice", (select) => {
-    saveSettings({ device_id: select.value || null, device_type: inputMode ? "source" : "target" });
+  onChange("switchDevice", (select) => {
+    saveSettings({ device_id: select.value || null, device_type: page.picker === "input" ? "source" : "target" });
   });
   onChange("physicalDevice", (select) => {
     const selected = select.selectedOptions[0];
@@ -371,87 +287,152 @@ function initSourceSwitchInspector({ inputMode }) {
       hardware_device_description: selected?.dataset.description || null,
     });
   });
-}
-
-// Route toggle: one source and one target; the key turns that route on and off.
-function initRouteToggleInspector() {
-  initInspector("refreshDevices");
-  handleDevices = (payload) => {
-    populateDeviceSelect(document.getElementById("routeSource"), payload.sources || [], settings.device_id);
-    populateDeviceSelect(document.getElementById("routeTarget"), payload.targets || [], settings.route_target_id);
-  };
   onChange("routeSource", (select) => saveSettings({ device_id: select.value || null, device_type: "source" }));
   onChange("routeTarget", (select) => saveSettings({ route_target_id: select.value || null }));
+
+  onChoice("mix", (value) => saveSettings({ source_mix: value }));
+  onChoice("direction", saveStep);
+  onChoice("orientation", (value) => {
+    saveSettings({ orientation: value });
+    updateVisibility();
+  });
+  onChange("volumeStep", saveStep);
+  onChange("holdRepeatMs", (input) => saveSettings({ hold_repeat_ms: Number(input.value) }));
+  for (const input of document.querySelectorAll('input[type="range"]')) {
+    input.addEventListener("input", () => showRange(input));
+  }
+  onChange("metersEnabled", (input) => saveSettings({ meters_enabled: input.checked }));
+  onChange("showVolume", (input) => saveSettings({ show_volume: input.checked }));
+  onChange("swapPressAndTap", (input) => saveSettings({ swap_press_and_tap: input.checked }));
+
+  // Asks the plugin to send the device or app list again.
+  byId("refresh").addEventListener("click", () => {
+    const event = page.picker === "app" ? "refreshApps" : "refreshDevices";
+    websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
+  });
+  wireIconPicker();
+  populateFromSettings();
 }
 
-// action.html is shared by the knob and button actions; only the knob renders the encoder
-// strip, so rows that only affect it are hidden elsewhere rather than silently doing nothing.
-// app.html shares the same rows across the app knob/button/slider trio.
-const KNOB_ACTION_UUIDS = ["com.designgears.deckweaver.knob", "com.designgears.deckweaver.appknob"];
-
-function applyActionVisibility() {
-  // Fail open. This first runs from the page's init call, which the inline script in the page
-  // calls before connectElgatoStreamDeckSocket has set actionInfo — so a strict "is it the
-  // knob?" test hides the row at load and never brings it back if the settings event that
-  // re-runs this doesn't arrive. Hide only once we positively know it is some other action.
-  const action = actionInfo?.action;
-  const isKnob = !action || KNOB_ACTION_UUIDS.includes(action);
-  document.querySelectorAll("[data-knob-only]").forEach((el) => {
-    el.hidden = !isKnob;
-  });
+// The plugin stores direction and size as one signed step, in which 0 stands for mute.
+function saveStep() {
+  const size = Number(byId("volumeStep").value);
+  const step = { mute: 0, down: -size }[getChoice("direction")] ?? size;
+  saveSettings({ volume_step: step });
+  updateVisibility();
 }
 
 function populateFromSettings() {
-  const volumeStep = document.getElementById("volumeStep");
-  if (volumeStep) {
-    volumeStep.min = String(piOptions.minVolumeStep ?? 1);
-    volumeStep.max = String(piOptions.maxVolumeStep ?? 20);
-    volumeStep.value = String(settings.volume_step ?? piOptions.defaultVolumeStep ?? 5);
+  const step = settings.volume_step ?? DEFAULT_STEP;
+  if (page.step === "key" && step === 0) {
+    setChoice("direction", "mute");
+  } else {
+    setChoice("direction", step < 0 ? "down" : "up");
   }
-  const holdRepeatMs = document.getElementById("holdRepeatMs");
-  if (holdRepeatMs) holdRepeatMs.value = String(settings.hold_repeat_ms ?? 400);
-  const sourceMix = document.getElementById("sourceMix");
-  if (sourceMix) sourceMix.value = settings.source_mix || "A";
-  const orientation = document.getElementById("orientation");
-  if (orientation) orientation.value = settings.orientation || "vertical";
-  const metersEnabled = document.getElementById("metersEnabled");
-  if (metersEnabled) metersEnabled.checked = settings.meters_enabled !== false;
-  const showVolume = document.getElementById("showVolume");
-  if (showVolume) showVolume.checked = settings.show_volume !== false;
-  const swapPressAndTap = document.getElementById("swapPressAndTap");
-  if (swapPressAndTap) swapPressAndTap.checked = settings.swap_press_and_tap === true;
-  applyActionVisibility();
-  setSelectedIconDisplay(settings.icon_fa || null);
-  if (iconComboboxOpen) renderIconComboboxList();
+  // Only a key can be a mute key. Anywhere else the plugin reads 0 as the default too.
+  setRange("volumeStep", Math.abs(step) || DEFAULT_STEP);
+  setRange("holdRepeatMs", settings.hold_repeat_ms ?? DEFAULT_REPEAT_MS);
+  setChoice("mix", settings.source_mix === "B" ? "B" : "A");
+  setChoice("orientation", settings.orientation === "horizontal" ? "horizontal" : "vertical");
+  const check = (id, checked) => {
+    if (byId(id)) byId(id).checked = checked;
+  };
+  check("metersEnabled", settings.meters_enabled !== false);
+  check("showVolume", settings.show_volume !== false);
+  check("swapPressAndTap", settings.swap_press_and_tap === true);
+  updateVisibility();
+  showSelectedIcon();
+}
+
+// Rows that mean nothing for the current choice.
+function updateVisibility() {
+  // A target has no mix of its own to pick.
+  if (byId("mixRow")) byId("mixRow").hidden = settings.device_type === "target";
+  if (byId("stepRows")) byId("stepRows").hidden = getChoice("direction") === "mute";
+  if (page.step === "slider") {
+    const horizontal = getChoice("orientation") === "horizontal";
+    byId("direction-up").textContent = horizontal ? "Right half" : "Top half";
+    byId("direction-down").textContent = horizontal ? "Left half" : "Bottom half";
+  }
+}
+
+function setStatus(text, state) {
+  byId("status").textContent = text;
+  byId("status").dataset.state = state;
 }
 
 function handlePluginMessage(payload) {
   if (payload.event === "apps") {
     handleApps(payload);
-    return;
+  } else if (payload.event === "devices") {
+    handleDevices(payload);
   }
-  if (payload.event !== "devices") return;
-  if (!payload.available) {
-    setStatus("PipeWeaver is not running on localhost:14565", true);
-    return;
-  }
-  setStatus("Connected to PipeWeaver");
-  handleDevices(payload);
 }
 
-function populateActionDevices(payload) {
-  const devices = [...(payload.sources || []), ...(payload.targets || [])];
-  const select = document.getElementById("device");
-  if (select) populateDeviceSelect(select, devices, settings.device_id);
+function addOption(parent, value, text, selected = false) {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = text;
+  option.selected = selected;
+  parent.appendChild(option);
+  return option;
 }
 
-function populateSwitchDevices(payload, inputMode) {
-  const targets = inputMode ? payload.sources || [] : payload.targets || [];
-  const hardware = inputMode ? payload.inputHardware || [] : payload.outputHardware || [];
-  populateDeviceSelect(document.getElementById("outputDevice"), targets, settings.device_id);
-  const physical = document.getElementById("physicalDevice");
-  if (!physical) return;
-  resetSelect(physical, "Select a physical device…");
+// Empty a picker down to its "nothing selected" entry.
+function resetSelect(select, placeholder) {
+  select.replaceChildren();
+  addOption(select, "", placeholder);
+}
+
+// PipeWeaver devices, with the id shown only where the name alone does not tell two apart.
+function addDevices(parent, devices, selectedId) {
+  for (const device of devices) {
+    const unique = devices.filter((other) => other.name === device.name).length === 1;
+    const name = unique ? device.name : `${device.name} (${device.id})`;
+    const option = addOption(parent, device.id, name, device.id === selectedId);
+    option.dataset.deviceType = device.device_type === "Source" ? "source" : "target";
+  }
+}
+
+function fillDevices(id, devices, selectedId) {
+  resetSelect(byId(id), "Select a device…");
+  addDevices(byId(id), devices, selectedId);
+}
+
+function handleDevices({ available, sources = [], targets = [], inputHardware = [], outputHardware = [] }) {
+  if (!available) {
+    setStatus("PipeWeaver is not running on localhost:14565", "error");
+    return;
+  }
+  setStatus("Connected to PipeWeaver", "ok");
+
+  if (page.picker === "device") {
+    const select = byId("device");
+    resetSelect(select, "Select a device…");
+    for (const [title, type, devices] of [
+      ["Sources", "source", sources],
+      ["Targets", "target", targets],
+    ]) {
+      if (!devices.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = title;
+      select.appendChild(group);
+      const isType = !settings.device_type || settings.device_type === type;
+      addDevices(group, devices, isType ? settings.device_id : null);
+    }
+  } else if (page.picker === "route") {
+    fillDevices("routeSource", sources, settings.device_id);
+    fillDevices("routeTarget", targets, settings.route_target_id);
+  } else {
+    const isInput = page.picker === "input";
+    fillDevices("switchDevice", isInput ? sources : targets, settings.device_id);
+    fillHardware(isInput ? inputHardware : outputHardware);
+  }
+}
+
+function fillHardware(hardware) {
+  const select = byId("physicalDevice");
+  resetSelect(select, "Select a physical device…");
   // Node ids change across reboots and replugs, so the description identifies the saved device and
   // the id only decides between two that share it.
   const { hardware_device_description: description, hardware_device_node_id: nodeId } = settings;
@@ -460,48 +441,35 @@ function populateSwitchDevices(payload, inputMode) {
     : hardware.filter((device) => device.node_id === nodeId);
   const saved = candidates.find((device) => device.node_id === nodeId) || candidates[0];
   for (const device of hardware) {
-    const option = document.createElement("option");
-    option.value = String(device.node_id ?? "");
+    const name = device.description || device.name || `Node ${device.node_id}`;
+    const option = addOption(select, String(device.node_id ?? ""), name, device === saved);
     option.dataset.description = device.description || "";
-    option.textContent = device.description || device.name || `Node ${device.node_id}`;
-    if (device === saved) option.selected = true;
-    physical.appendChild(option);
   }
 }
 
 function handleApps(payload) {
   if (!payload.available) {
-    setStatus("No sound server available", true);
+    setStatus("No sound server available", "error");
     return;
   }
   const apps = payload.apps || [];
-  setStatus(apps.length ? `${apps.length} app(s) playing audio` : "No apps are playing audio");
+  const count = apps.length === 1 ? "1 app is" : `${apps.length || "No"} apps are`;
+  setStatus(`${count} playing sound`, apps.length ? "ok" : "idle");
 
-  const select = document.getElementById("app");
+  const select = byId("app");
   if (!select) return;
   resetSelect(select, "Select an application…");
 
   // Offered only where the compositor can actually report focus, so it can't be selected on a
   // desktop where it would silently never resolve.
   if (payload.focusAvailable && payload.focusId) {
-    const focused = document.createElement("option");
-    focused.value = payload.focusId;
-    focused.textContent = payload.focusedApp
-      ? `Focused application — now: ${payload.focusedApp}`
-      : "Focused application";
-    if (payload.focusId === settings.device_id) focused.selected = true;
-    select.appendChild(focused);
+    const now = payload.focusedApp ? ` (now ${payload.focusedApp})` : "";
+    addOption(select, payload.focusId, `Focused application${now}`, payload.focusId === settings.device_id);
   }
 
   for (const app of apps) {
-    const option = document.createElement("option");
-    option.value = app.id;
-    const state = app.muted ? "muted" : `${app.volume}%`;
-    option.textContent = app.routedTo
-      ? `${app.name} — ${state} — ${app.routedTo}`
-      : `${app.name} — ${state}`;
-    if (app.id === settings.device_id) option.selected = true;
-    select.appendChild(option);
+    const parts = [app.name, app.muted ? "muted" : `${app.volume}%`, app.routedTo];
+    addOption(select, app.id, parts.filter(Boolean).join(" · "), app.id === settings.device_id);
   }
 
   // Apps only appear here while they hold a stream, so a configured app that is closed (or just
@@ -512,11 +480,7 @@ function handleApps(payload) {
     settings.device_id !== payload.focusId &&
     !apps.some((app) => app.id === settings.device_id)
   ) {
-    const option = document.createElement("option");
-    option.value = settings.device_id;
-    option.textContent = `${appNameFromId(settings.device_id)} — not playing`;
-    option.selected = true;
-    select.appendChild(option);
+    addOption(select, settings.device_id, `${appNameFromId(settings.device_id)} · not playing`, true);
   }
 }
 
@@ -524,4 +488,88 @@ function handleApps(payload) {
 // fall back on when the app is not running to tell us its display name.
 function appNameFromId(deviceId) {
   return String(deviceId).replace(/^app:/, "") || deviceId;
+}
+
+// Icon picker
+
+function wireIconPicker() {
+  loadIcons();
+  byId("iconTrigger").addEventListener("click", () => toggleIconPanel(byId("iconPanel").hidden));
+  byId("iconSearch").addEventListener("input", renderIconGrid);
+  byId("iconPicker").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      toggleIconPanel(false);
+      byId("iconTrigger").focus();
+    } else if (event.key === "Enter" && event.target.id === "iconSearch") {
+      byId("iconGrid").querySelector("button")?.click();
+    }
+  });
+  byId("clearIcon").addEventListener("click", () => selectIcon(null));
+  document.addEventListener("mousedown", (event) => {
+    if (!byId("iconPicker").contains(event.target)) toggleIconPanel(false);
+  });
+}
+
+async function loadIcons() {
+  try {
+    const response = await fetch("fontawesome-icons.json");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    icons = await response.json();
+    showSelectedIcon();
+    if (!byId("iconPanel").hidden) renderIconGrid();
+  } catch (error) {
+    setStatus(`Failed to load Font Awesome icons: ${error.message}`, "error");
+  }
+}
+
+function toggleIconPanel(open) {
+  const panel = byId("iconPanel");
+  if (panel.hidden === !open) return;
+  panel.hidden = !open;
+  byId("iconTrigger").setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  byId("iconSearch").value = "";
+  renderIconGrid();
+  byId("iconSearch").focus({ preventScroll: true });
+  panel.scrollIntoView({ block: "nearest" });
+}
+
+function selectIcon(slug) {
+  saveSettings({ icon_fa: slug, icon_path: null });
+  showSelectedIcon();
+  toggleIconPanel(false);
+}
+
+function showSelectedIcon() {
+  const slug = settings.icon_fa;
+  const icon = icons.find((candidate) => candidate.slug === slug);
+  byId("iconPreview").innerHTML = icon?.svg || "";
+  byId("iconPreview").hidden = !icon?.svg;
+  byId("iconName").textContent = slug
+    ? icon?.label || slug.split("/").pop().replace(/-/g, " ")
+    : "Choose an icon…";
+  byId("clearIcon").hidden = !slug;
+}
+
+function renderIconGrid() {
+  const query = byId("iconSearch").value.trim().toLowerCase();
+  const matches = icons.filter((icon) => `${icon.label} ${icon.slug}`.toLowerCase().includes(query));
+  const shown = matches.slice(0, ICON_LIMIT);
+  byId("iconGrid").replaceChildren(
+    ...shown.map((icon) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = icon.label;
+      button.setAttribute("aria-label", icon.label);
+      button.setAttribute("aria-pressed", String(icon.slug === settings.icon_fa));
+      button.innerHTML = icon.svg;
+      button.addEventListener("click", () => selectIcon(icon.slug));
+      return button;
+    }),
+  );
+  byId("iconHint").textContent = !matches.length
+    ? "No matching icons"
+    : matches.length > shown.length
+      ? `Showing ${shown.length} of ${matches.length}. Type to narrow it down.`
+      : "";
 }

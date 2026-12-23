@@ -2,59 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>DeckWeaver</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeckWeaver Knob</title>
   <link rel="stylesheet" href="pi.css" />
   <script src="pi.js"></script>
 </head>
-<body class="pi">
-  <div id="status" class="status">Connecting…</div>
-
-  <div id="iconPickerMount"></div>
-
-  <section class="section">
-    <label class="field-label" for="device">PipeWeaver device</label>
-    <select id="device"></select>
-  </section>
-
-  <section class="section row">
-    <div>
-      <label class="field-label" for="volumeStep">Volume step</label>
-      <input id="volumeStep" type="number" min="1" max="20" />
-    </div>
-    <div>
-      <label class="field-label" for="sourceMix">Source mix</label>
-      <select id="sourceMix">
-        <option value="A">Mix A</option>
-        <option value="B">Mix B</option>
-      </select>
-    </div>
-  </section>
-
-  <section class="section">
-    <label class="checkbox-row" for="metersEnabled">
-      <input id="metersEnabled" type="checkbox" />
-      <span>Show meters</span>
-    </label>
-    <label class="checkbox-row" for="showVolume" data-knob-only>
-      <input id="showVolume" type="checkbox" />
-      <span data-i18n="ui.show_volume.subtitle">Show volume percentage</span>
-    </label>
-    <label class="checkbox-row" for="swapPressAndTap" data-knob-only>
-      <input id="swapPressAndTap" type="checkbox" />
-      <span data-i18n="ui.swap_press_and_tap.title">Tap the strip to mute, press the dial to switch the mute target</span>
-    </label>
-  </section>
-
-  <footer class="pi-footer">
-    <button id="refresh" type="button" class="btn-secondary">Refresh devices</button>
-  </footer>
-
+<body>
   <script>
-    initActionInspector({
-      defaultVolumeStep: 5,
-      minVolumeStep: 1,
-      maxVolumeStep: 20,
-    });
+    initInspector({ picker: "device", step: "dial", mix: true, swap: true, meters: true, showVolume: true });
   </script>
 </body>
 </html>
