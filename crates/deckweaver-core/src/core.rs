@@ -1,6 +1,10 @@
 use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon};
 use crate::devices::{Device, DeviceType, HardwareDevice, Status, apply_patch_op};
-use crate::render::{ButtonRenderer, KNOB_ICON_SIZE, KnobRenderer, RenderParams, SliderRenderer};
+use crate::meter::Meter;
+use crate::render::{
+    ButtonRenderer, KEY_ICON_RATIO, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
+    SliderHalf, SliderRenderer,
+};
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
@@ -864,12 +868,15 @@ fn refresh_action(
 
     // A route toggle's label names both ends so the key says what it connects. Only the label:
     // the device keeps its own name, which is also what the host shows as the selected source.
-    let device = state.device.as_ref()?;
-    let label = status
+    state.config.route_target_name = status
         .zip(state.config.route_target_id.as_deref())
         .and_then(|(st, target_id)| st.get_device(target_id, Some(DeviceType::Target)))
-        .map(|target| format!("{}\n→ {}", device.name, target.name))
-        .unwrap_or_else(|| device.name.clone());
+        .map(|target| target.name);
+    let device = state.device.as_ref()?;
+    let label = match &state.config.route_target_name {
+        Some(target) => format!("{}\n→ {target}", device.name),
+        None => device.name.clone(),
+    };
     state.label_changed(Some(&label)).then_some(label)
 }
 
@@ -914,26 +921,42 @@ struct Backends {
 struct RenderTask {
     config: ActionConfig,
     device: Option<Device>,
-    meter: u8,
+    meter: Meter,
     icon: Option<Arc<CachedIcon>>,
-    knob_base: KnobBase,
+    base: Base,
     backends: Backends,
 }
 
-/// How a knob's base (everything but the meter) is drawn this frame.
-enum KnobBase {
-    /// Not a metering knob: the whole image is drawn each time something changes.
-    Uncached,
+/// A knob's or slider's image without the lit meter, which is most of the work and rarely changes.
+enum Base {
     Cached(Arc<CachedBaseRender>),
-    /// Drawn this frame and stored under this hash of the state in the task.
+    /// To be drawn this frame and stored under this hash of the state in the task.
     Stale(u64),
 }
 
 impl RenderTask {
+    /// The base for this frame: the cached one, or a new one from `draw`, which is then cached.
+    fn base(
+        &self,
+        actions: &RwLock<HashMap<String, ActionState>>,
+        draw: impl FnOnce() -> Option<tiny_skia::Pixmap>,
+    ) -> Option<Arc<CachedBaseRender>> {
+        let base_hash = match &self.base {
+            Base::Cached(base) => return Some(base.clone()),
+            Base::Stale(base_hash) => *base_hash,
+        };
+        let pixmap = draw()?;
+        let base = Arc::new(CachedBaseRender { pixmap, base_hash });
+        if let Some(state) = actions.read().get(&self.config.action_id) {
+            *state.cached_base.write() = Some(base.clone());
+        }
+        Some(base)
+    }
+
     fn snapshot(s: &ActionState, backends: Backends) -> Self {
         let max_icon_size = match s.config.action_type {
             ActionType::Knob => KNOB_ICON_SIZE,
-            _ => (s.config.width as f32) * 0.5,
+            _ => (s.config.width as f32 * KEY_ICON_RATIO).round(),
         };
         // Explicit user choice first, the app's own icon only as a fallback, so setting a custom
         // icon always overrides it.
@@ -944,15 +967,10 @@ impl RenderTask {
             .or(s.config.app_icon_path.as_deref());
         let icon = s.get_cached_icon(s.config.icon_png.as_deref(), icon_path, max_icon_size);
 
-        let knob_base = if s.config.action_type == ActionType::Knob && s.config.shows_meter() {
-            let base_hash = s.base_hash();
-            match s.cached_base_for(base_hash) {
-                Some(base) => KnobBase::Cached(base),
-                None => KnobBase::Stale(base_hash),
-            }
-        } else {
-            KnobBase::Uncached
-        };
+        let base_hash = s.base_hash();
+        let base = s
+            .cached_base_for(base_hash)
+            .map_or(Base::Stale(base_hash), Base::Cached);
 
         // Tint the bar with the app's own icon, so a key reads as that app at a glance. Only when
         // nothing more specific applies: an explicit volume_bar_color still wins in
@@ -969,9 +987,9 @@ impl RenderTask {
         Self {
             config: s.config.clone(),
             device,
-            meter: s.get_meter(),
+            meter: s.meter,
             icon,
-            knob_base,
+            base,
             backends,
         }
     }
@@ -987,27 +1005,19 @@ fn render_task(
 
     // Each action is gated on the backend it actually talks to, so a dead PipeWeaver connection
     // does not blank the app actions (and vice versa).
-    if is_app && !task.backends.pulse {
-        // No sound server is a real fault, but the app actions should not suddenly sprout a red
-        // cross across the deck for it either.
-        return renderers.render_idle(config, "No audio server");
-    }
-    if !is_app && !task.backends.pipeweaver {
-        return renderers.render_unavailable(config);
-    }
-    if let Some(device) = &task.device {
-        return render_device(renderers, actions, task, device);
-    }
-    if is_app {
-        // An app that is not currently playing has no stream to control, and the sound server is
-        // known good here. That is the resting state of a focus-following knob, not a fault, so it
-        // says so rather than showing an error.
-        renderers.render_idle(config, "No sound playing")
-    } else if config.device_id.is_some() && task.backends.has_status {
-        renderers.render_unavailable(config)
-    } else {
-        renderers.render_loading(config)
-    }
+    let notice = match &task.device {
+        _ if config.device_id.is_none() => Notice::Unset("Not set up"),
+        _ if is_app && !task.backends.pulse => Notice::Fault("No audio server"),
+        _ if !is_app && !task.backends.pipeweaver => Notice::Fault("PipeWeaver offline"),
+        Some(device) => return render_device(renderers, actions, task, device),
+        // An app that is not currently playing has no stream to control. That is the resting state
+        // of a focus-following knob, not a fault.
+        None if is_app => Notice::Idle("No sound playing"),
+        None if task.backends.has_status => Notice::Fault("Device not found"),
+        // Connected, with the device list on its way.
+        None => Notice::Idle("Connecting"),
+    };
+    notice.render(config.width, config.height)
 }
 
 fn render_device(
@@ -1023,38 +1033,33 @@ fn render_device(
         ActionType::Knob => {
             let params = knob_render_params(config, device, task.meter);
             let knob = renderers.knob(config.width, config.height);
-            match &task.knob_base {
-                KnobBase::Uncached => knob.render_internal_png(&params, icon),
-                KnobBase::Cached(base) => Some(knob.render_over_base(&params, &base.pixmap)),
-                KnobBase::Stale(base_hash) => {
-                    let base = Arc::new(CachedBaseRender {
-                        pixmap: knob.render_base(&params, icon)?,
-                        base_hash: *base_hash,
-                    });
-                    if let Some(state) = actions.read().get(&config.action_id) {
-                        *state.cached_base.write() = Some(base.clone());
-                    }
-                    Some(knob.render_over_base(&params, &base.pixmap))
-                }
-            }
+            let base = task.base(actions, || knob.render_base(&params, icon))?;
+            Some(knob.render_over_base(&params, &base.pixmap))
         }
         ActionType::Slider => {
-            let params = slider_render_params(config, device, task.meter);
-            renderers.slider(config.width).render_internal_png(
-                &params,
-                config.is_top,
-                config.orientation == "horizontal",
-            )
+            let params = key_render_params(config, device, task.meter);
+            let half = SliderHalf {
+                is_top: config.is_top,
+                is_horizontal: config.orientation == "horizontal",
+            };
+            let slider = renderers.slider(config.width);
+            let base = task.base(actions, || slider.render_base(&params, half))?;
+            Some(slider.render_over_base(&params, half, &base.pixmap))
         }
         ActionType::Button => {
-            // A zero step is a mute toggle rather than a volume key, so it gets no +/- symbol.
-            let is_plus = (config.volume_step != 0).then_some(config.volume_step > 0);
-            renderers.button(config.width).render_internal_png(
-                is_plus,
-                icon,
-                device.is_muted,
-                config.button_overlay,
-            )
+            let kind = if !config.button_overlay {
+                KeyKind::Switch
+            } else if config.route_target_id.is_some() {
+                KeyKind::Route
+            } else {
+                match config.volume_step {
+                    0 => KeyKind::Mute,
+                    1.. => KeyKind::VolumeUp,
+                    _ => KeyKind::VolumeDown,
+                }
+            };
+            let params = key_render_params(config, device, task.meter);
+            renderers.button(config.width).render(kind, &params, icon)
         }
     }
 }
@@ -1168,55 +1173,43 @@ fn live_mute_state(config: &ActionConfig, device: &Device) -> bool {
         .unwrap_or(device.is_muted)
 }
 
-fn knob_render_params(config: &ActionConfig, device: &Device, meter_value: u8) -> RenderParams {
-    let is_source = device_is_source(config, device);
-
+/// What every action type shows of its device.
+fn key_render_params(config: &ActionConfig, device: &Device, meter: Meter) -> RenderParams {
     RenderParams {
         name: device.name.clone(),
+        show_name: config.show_name,
         volume: device.volume,
-        is_muted: device.is_muted,
-        is_source,
-        meter_value,
+        muted: device.is_muted,
+        is_source: device_is_source(config, device),
+        meter_value: meter.level,
+        meter_peak: meter.peak,
         device_color: device_color(device),
         volume_bar_color: config.volume_bar_color,
         meter_color: config.meter_color,
         meter_invert: config.meter_invert,
         meters_enabled: config.meters_enabled,
-        mix_b_active: if is_source {
+        route_target: config.route_target_name.clone(),
+        ..RenderParams::default()
+    }
+}
+
+fn knob_render_params(config: &ActionConfig, device: &Device, meter: Meter) -> RenderParams {
+    let params = key_render_params(config, device, meter);
+    RenderParams {
+        // The stored profile value is only what was last set from this key. Muting in PipeWeaver's
+        // own UI (or pavucontrol, for an app) leaves it stale, so the dial dims off what the server
+        // currently reports instead.
+        muted: live_mute_state(config, device),
+        mix_b_active: if params.is_source {
             config.source_mix_b
         } else {
             device.target_mix_b.unwrap_or(false)
         },
         source_volumes_linked: device.source_volumes_linked.unwrap_or(false),
-        routed_to: config.routed_to.clone(),
         mute_profile: config.mute_profile_index,
-        // The stored profile value is only what was last set from this key. Muting in PipeWeaver's
-        // own UI (or pavucontrol, for an app) leaves it stale, so the dial dims off what the server
-        // currently reports instead.
-        mute_profile_muted: live_mute_state(config, device),
         show_volume: config.show_volume,
-    }
-}
-
-fn slider_render_params(config: &ActionConfig, device: &Device, meter_value: u8) -> RenderParams {
-    RenderParams {
-        name: device.name.clone(),
-        volume: device.volume,
-        is_muted: false,
-        is_source: device_is_source(config, device),
-        meter_value,
-        device_color: device_color(device),
-        volume_bar_color: config.volume_bar_color,
-        meter_color: config.meter_color,
-        meter_invert: config.meter_invert,
-        meters_enabled: config.meters_enabled,
-        mix_b_active: false,
-        source_volumes_linked: false,
-        // Slider halves have no status row to put it in.
-        routed_to: None,
-        mute_profile: 0,
-        mute_profile_muted: false,
-        show_volume: false,
+        routed_to: config.routed_to.clone(),
+        ..params
     }
 }
 
@@ -1364,26 +1357,6 @@ struct Renderers {
     buttons: HashMap<u32, ButtonRenderer>,
 }
 
-/// Run `$body` with `$r` bound to the renderer for `$config`'s action type and size.
-macro_rules! with_renderer {
-    ($renderers:expr, $config:expr, |$r:ident| $body:expr) => {
-        match $config.action_type {
-            ActionType::Knob => {
-                let $r = $renderers.knob($config.width, $config.height);
-                $body
-            }
-            ActionType::Slider => {
-                let $r = $renderers.slider($config.width);
-                $body
-            }
-            ActionType::Button => {
-                let $r = $renderers.button($config.width);
-                $body
-            }
-        }
-    };
-}
-
 impl Renderers {
     fn knob(&mut self, width: u32, height: u32) -> &mut KnobRenderer {
         self.knobs
@@ -1401,19 +1374,6 @@ impl Renderers {
         self.buttons
             .entry(width)
             .or_insert_with(|| ButtonRenderer::new(width))
-    }
-
-    /// Dimmed "nothing to control" state, used for app actions in place of the fault cross.
-    fn render_idle(&mut self, config: &ActionConfig, message: &str) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_idle_internal(message))
-    }
-
-    fn render_unavailable(&mut self, config: &ActionConfig) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_unavailable_internal())
-    }
-
-    fn render_loading(&mut self, config: &ActionConfig) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_loading_internal())
     }
 }
 

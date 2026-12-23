@@ -328,6 +328,8 @@ class BaseAction(ActionBase):
     SHOW_METERS_ROW = False
     SHOW_HOLD_REPEAT_ROW = False
     SHOW_VOLUME_ROW = False
+    # The dial's strip has the name in its image; keys leave room for StreamController's label.
+    DRAWS_OWN_LABEL = False
     # A stored device id with no stored type is resolved by the core. When the id matches both a
     # source and a target, this picks the target (the output device switch, whose device always is).
     PREFER_TARGET_DEVICE = False
@@ -605,8 +607,8 @@ class BaseAction(ActionBase):
         GLib.idle_add(update)
 
     def _set_label(self, text: str):
-        """Set the label below the dial (top label for Stream Deck+)"""
-        self.set_top_label(text, font_size=14)
+        """Put the device name at the top of the key"""
+        self.set_top_label("" if self.DRAWS_OWN_LABEL else text, font_size=14)
 
     def _get_selected_source_mix_is_b(self) -> bool:
         return self._source_mix == "B"
@@ -1059,6 +1061,7 @@ class KnobAction(BaseAction):
     """Knob/dial action for volume control"""
 
     ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
     DOUBLE_TAP_WINDOW_MS = 275
     SHOW_METERS_ROW = True
     SHOW_VOLUME_ROW = True
@@ -1770,6 +1773,7 @@ class AppKnobAction(AppActionMixin, BaseAction):
     """Per-application volume on a dial."""
 
     ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
     SHOW_METERS_ROW = True
     SHOW_VOLUME_ROW = True
     VOLUME_STEP_RANGE = (1, 20)

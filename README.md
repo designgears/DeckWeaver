@@ -122,7 +122,7 @@ To build the release files locally: `./release.sh 0.8.0` (needs a clean tree; ou
 - **Turn dial counter-clockwise**: Decrease volume by configured step amount
 - **Press dial**: Toggle mute/unmute
 - **Volume key**: Positive step raises the volume, negative lowers it, `0` makes it a mute toggle. Hold the key to keep stepping.
-- **Route Toggle key**: Turns the selected source → target route on or off; the key shows a slash while the route is off
+- **Route Toggle key**: Turns the selected source → target route on or off; the key shows whether the route is on or off
 
 ### Configuration Options
 - **Device Selection**: Choose audio device from available PipeWeaver devices (with refresh button)

@@ -13,7 +13,7 @@ impl DeckAction for PhysicalSourceSwitchAction {
     const INSPECTOR: Inspector = Inspector::Devices;
 
     fn render_settings(settings: &ActionSettings) -> ActionSettings {
-        settings.as_toggle_key()
+        settings.as_switch_key()
     }
 
     async fn key_up(

@@ -1,7 +1,15 @@
-use super::text::{draw_text, truncate_to_width, TextAlign, TextStyle};
+//! Drawing primitives and the parameters every renderer takes.
+//!
+//! Pixmaps hold premultiplied alpha, as tiny-skia expects, until [`pixmap_to_rgba`] converts the
+//! finished frame to the straight alpha both hosts read.
+
 use super::theme;
+use crate::meter::METER_SEGMENTS;
 use image::RgbaImage;
-use tiny_skia::{Color, FillRule, Mask, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, GradientStop, IntSize, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap,
+    PixmapPaint, Point, PremultipliedColorU8, Shader, SpreadMode, Transform,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgba {
@@ -51,8 +59,13 @@ impl Rgba {
         )
     }
 
-    pub fn with_alpha(self, a: u8) -> Self {
-        Self { a, ..self }
+    /// Text colour that reads on a fill of this colour.
+    pub fn content_color(self) -> Self {
+        if self.luminance() > 0.5 {
+            theme::TEXT_ON_BRIGHT
+        } else {
+            theme::TEXT_PRIMARY
+        }
     }
 }
 
@@ -68,23 +81,20 @@ impl From<(u8, u8, u8, u8)> for Rgba {
     }
 }
 
-pub const COLOR_TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
-pub const COLOR_WHITE: Rgba = Rgba::rgb(255, 255, 255);
-pub const COLOR_RED: Rgba = Rgba::rgb(255, 0, 0);
-/// Fallback accents when PipeWeaver reports no device colour and the user set no override.
-/// Also used by the slider renderer.
-pub const COLOR_SOURCE_FILL: Rgba = Rgba::rgb(90, 169, 245);
-pub const COLOR_TARGET_FILL: Rgba = Rgba::rgb(79, 208, 138);
-
 #[derive(Debug, Clone, Default)]
 pub struct RenderParams {
-    /// Device name as reported by PipeWeaver. Drawn by the knob renderer; the hosts suppress
-    /// their own title overlay for that action.
+    /// Device name as reported by PipeWeaver. Always drawn on the encoder strip, and on the keys
+    /// when `show_name` is set.
     pub name: String,
+    /// Keys only: draw the name. Off when the host lays its own label over the key.
+    pub show_name: bool,
     pub volume: u8,
-    pub is_muted: bool,
+    /// Muted, or for a route toggle, not routed.
+    pub muted: bool,
     pub is_source: bool,
     pub meter_value: u8,
+    /// Highest recent level, drawn as a single segment above the meter.
+    pub meter_peak: u8,
     pub device_color: Option<(u8, u8, u8)>,
     pub volume_bar_color: Option<(u8, u8, u8, u8)>,
     pub meter_color: Option<(u8, u8, u8, u8)>,
@@ -93,91 +103,75 @@ pub struct RenderParams {
     pub mix_b_active: bool,
     pub source_volumes_linked: bool,
     pub mute_profile: u8,
-    pub mute_profile_muted: bool,
     /// Draw the volume percentage in the top right of the encoder strip.
     pub show_volume: bool,
     /// Channel this app plays into. When set, the knob's bottom row shows it instead of the
-    /// PipeWeaver mute-profile / mix / link chips, none of which apply to an app stream.
+    /// PipeWeaver mix controls, none of which apply to an app stream.
     pub routed_to: Option<String>,
+    /// Route toggle only: name of the target the source is routed into.
+    pub route_target: Option<String>,
 }
 
 impl RenderParams {
+    /// The device's own colour, whatever its mute state.
     pub fn accent_color(&self) -> Rgba {
-        self.volume_bar_color
+        if let Some(color) = self.volume_bar_color {
+            return color.into();
+        }
+        let fallback = if self.is_source {
+            theme::SOURCE_ACCENT
+        } else {
+            theme::TARGET_ACCENT
+        };
+        let color = self.device_color.map_or(fallback, Rgba::from);
+        // PipeWeaver accepts any colour, including ones that cannot be told from the track.
+        let missing = 0.2 - color.luminance();
+        if missing > 0.0 {
+            color.blend(theme::TEXT_PRIMARY, missing + 0.15)
+        } else {
+            color
+        }
+    }
+
+    /// Fill for bars: the accent, or grey while muted.
+    pub fn fill_color(&self) -> Rgba {
+        if self.muted {
+            theme::MUTED_ACCENT
+        } else {
+            self.accent_color()
+        }
+    }
+
+    /// Colour of a meter segment at `position` (0.0 to 1.0) along the meter.
+    ///
+    /// A colour the user picked replaces the green zone; `meter_invert` flips it first. A neutral
+    /// one is no pick at all: StreamController's untouched default is black plus invert.
+    fn meter_color_at(&self, position: f32) -> Rgba {
+        if self.muted {
+            return theme::MUTED_ACCENT;
+        }
+        if position >= theme::METER_CLIP_FROM {
+            return theme::METER_CLIP;
+        }
+        if position >= theme::METER_HOT_FROM {
+            return theme::METER_HOT;
+        }
+        self.meter_color
             .map(Rgba::from)
-            .or_else(|| self.device_color.map(Rgba::from))
-            .unwrap_or(if self.is_source {
-                COLOR_SOURCE_FILL
-            } else {
-                COLOR_TARGET_FILL
+            .filter(|color| color.a > 0 && !color.is_neutral())
+            .map(|color| {
+                if self.meter_invert {
+                    color.invert()
+                } else {
+                    color
+                }
             })
-    }
-
-    /// Meter lane colour: the configured `meter_color` if the user picked one, otherwise
-    /// near-white, which stays legible against both the accent fill and the darker track the
-    /// lane crosses. `meter_invert` flips it — that is what makes StreamController's
-    /// black-plus-invert default come out white. Blends toward [`theme::CLIP`] near full scale.
-    pub fn meter_fill_color(&self) -> Rgba {
-        let mut color = self
-            .meter_color
-            .map(Rgba::from)
-            .filter(|c| c.a > 0)
-            .unwrap_or(theme::METER_DEFAULT);
-
-        if self.meter_invert {
-            color = color.invert();
-        }
-
-        // A neutral lane (the default, or a plain black/white pick, either way round) has no
-        // fixed answer: an icon-derived accent can be white, and a white lane vanishes into it.
-        // So neutral means "contrast with the fill", light on a dark fill and dark on a light one.
-        if color.is_neutral() {
-            color = if self.accent_color().luminance() > 0.75 {
-                theme::METER_DEFAULT.invert()
-            } else {
-                theme::METER_DEFAULT
-            };
-        }
-
-        if self.meter_value > theme::CLIP_THRESHOLD {
-            let over = (self.meter_value - theme::CLIP_THRESHOLD) as f32
-                / (100 - theme::CLIP_THRESHOLD) as f32;
-            color = color.blend(theme::CLIP, over.min(1.0));
-        }
-
-        color
+            .unwrap_or(theme::METER_GOOD)
     }
 }
 
-fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    let r = radius.min(w / 2.0).min(h / 2.0);
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.quad_to(x + w, y, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.quad_to(x + w, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.quad_to(x, y + h, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.quad_to(x, y, x + r, y);
-    pb.close();
-    pb.finish()
-}
-
-pub fn solid_paint(color: Rgba) -> Paint<'static> {
-    let mut paint = Paint::default();
-    paint.set_color(color.as_color());
-    paint.anti_alias = true;
-    paint
-}
-
-pub fn fill_background(pixmap: &mut Pixmap, color: Rgba) {
-    pixmap.fill(color.as_color());
-}
+/// Control point distance that makes a cubic Bézier a quarter circle.
+const CIRCLE_KAPPA: f32 = 0.552_284_8;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rect {
@@ -193,289 +187,334 @@ impl Rect {
         Self { x, y, w, h, radius }
     }
 
-    pub fn draw_filled(self, pixmap: &mut Pixmap, color: Rgba) {
-        self.draw_filled_clipped(pixmap, color, None);
+    pub fn center(self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
     }
 
-    /// Fill, optionally clipped to a [`Rect::clip_mask`].
-    pub fn draw_filled_clipped(self, pixmap: &mut Pixmap, color: Rgba, clip: Option<&Mask>) {
-        if let Some(path) = rounded_rect_path(self.x, self.y, self.w, self.h, self.radius) {
-            pixmap.fill_path(
-                &path,
-                &solid_paint(color),
-                FillRule::Winding,
-                Transform::identity(),
-                clip,
-            );
+    fn path(self) -> Option<Path> {
+        let Self { x, y, w, h, radius } = self;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
         }
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let k = r * (1.0 - CIRCLE_KAPPA);
+        let (right, bottom) = (x + w, y + h);
+        let mut pb = PathBuilder::new();
+        pb.move_to(x + r, y);
+        pb.line_to(right - r, y);
+        pb.cubic_to(right - k, y, right, y + k, right, y + r);
+        pb.line_to(right, bottom - r);
+        pb.cubic_to(right, bottom - k, right - k, bottom, right - r, bottom);
+        pb.line_to(x + r, bottom);
+        pb.cubic_to(x + k, bottom, x, bottom - k, x, bottom - r);
+        pb.line_to(x, y + r);
+        pb.cubic_to(x, y + k, x + k, y, x + r, y);
+        pb.close();
+        pb.finish()
     }
 
-    /// Anti-aliased mask of this rect's outline, for clipping content drawn inside it.
-    ///
-    /// A partial fill is a rounded rect in its own right, and `rounded_rect_path` clamps its
-    /// radius to `w / 2` — so once the fill is narrower than the bar is tall, its corners are
-    /// squarer than the bar's and poke outside them. Clipping keeps the fill inside the track
-    /// at every width.
-    pub fn clip_mask(self, width: u32, height: u32) -> Option<Mask> {
-        let path = rounded_rect_path(self.x, self.y, self.w, self.h, self.radius)?;
-        let mut mask = Mask::new(width, height)?;
-        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-        Some(mask)
+    pub fn fill(self, pixmap: &mut Pixmap, color: Rgba) {
+        self.fill_with(pixmap, Shader::SolidColor(color.as_color()), None);
     }
 
-    /// Stroke that lies entirely *inside* the rect.
-    ///
-    /// tiny-skia centres strokes on the path, so a stroked bar ends up half a stroke wider on
-    /// every side than an unstroked one built from the same rect — enough to make the volume
-    /// bar and the meter lane below it visibly mismatched.
-    pub fn draw_inset_stroke(self, pixmap: &mut Pixmap, color: Rgba, width: f32) {
-        let half = width * 0.5;
-        Rect::new(
-            self.x + half,
-            self.y + half,
-            (self.w - width).max(0.0),
-            (self.h - width).max(0.0),
-            (self.radius - half).max(0.0),
-        )
-        .draw_stroked(pixmap, color, width);
-    }
-
-    pub fn draw_stroked(self, pixmap: &mut Pixmap, color: Rgba, width: f32) {
-        if let Some(path) = rounded_rect_path(self.x, self.y, self.w, self.h, self.radius) {
-            let stroke = Stroke {
-                width,
-                ..Default::default()
-            };
-            pixmap.stroke_path(
-                &path,
-                &solid_paint(color),
-                &stroke,
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-}
-
-fn stroke_line(pixmap: &mut Pixmap, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(x1, y1);
-    pb.line_to(x2, y2);
-    if let Some(path) = pb.finish() {
-        let stroke = Stroke {
-            width,
-            line_cap: tiny_skia::LineCap::Round,
-            ..Default::default()
+    fn fill_with(self, pixmap: &mut Pixmap, shader: Shader, clip: Option<&Mask>) {
+        let Some(path) = self.path() else {
+            return;
         };
-        pixmap.stroke_path(
+        let paint = Paint {
+            shader,
+            ..Paint::default()
+        };
+        pixmap.fill_path(
             &path,
-            &solid_paint(color),
-            &stroke,
+            &paint,
+            FillRule::Winding,
             Transform::identity(),
-            None,
+            clip,
         );
     }
-}
 
-pub fn draw_symbol(
-    pixmap: &mut Pixmap,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    width: f32,
-    color: Rgba,
-    is_plus: bool,
-) {
-    let half = size / 2.0;
-    stroke_line(pixmap, cx - half, cy, cx + half, cy, width, color);
-    if is_plus {
-        stroke_line(pixmap, cx, cy - half, cx, cy + half, width, color);
+    /// Mask of this rect's outline, for clipping content drawn inside it.
+    fn clip_mask(self, pixmap: &Pixmap) -> Option<Mask> {
+        let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
+        mask.fill_path(
+            &self.path()?,
+            FillRule::Winding,
+            true,
+            Transform::identity(),
+        );
+        Some(mask)
     }
 }
 
-pub fn draw_diagonal_line(
-    pixmap: &mut Pixmap,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    width: f32,
-    color: Rgba,
-) {
-    stroke_line(pixmap, x1, y1, x2, y2, width, color);
+/// A volume bar: track, fill and a grip at the current level. Fills left to right, or bottom to
+/// top when it is taller than it is wide.
+pub fn draw_volume_bar(pixmap: &mut Pixmap, track: Rect, volume: u8, color: Rgba) {
+    track.fill(pixmap, theme::TRACK);
+
+    let level = volume.min(100) as f32 / 100.0;
+    let vertical = track.h > track.w;
+    let (length, thickness) = if vertical {
+        (track.h, track.w)
+    } else {
+        (track.w, track.h)
+    };
+    let grip = (thickness * 0.42).clamp(3.0, 7.0).round();
+    // The grip stays inside the track at both ends, and the fill always reaches under it.
+    let grip_at = (level * (length - grip)).round();
+    let filled = if volume == 0 { 0.0 } else { grip_at + grip };
+
+    // Lit from above, across the bar's thickness.
+    let (from, to) = if vertical {
+        (
+            Point::from_xy(track.x, track.y),
+            Point::from_xy(track.x + track.w, track.y),
+        )
+    } else {
+        (
+            Point::from_xy(track.x, track.y),
+            Point::from_xy(track.x, track.y + track.h),
+        )
+    };
+    let shader = LinearGradient::new(
+        from,
+        to,
+        vec![
+            GradientStop::new(0.0, color.blend(theme::TEXT_PRIMARY, 0.2).as_color()),
+            GradientStop::new(1.0, color.blend(theme::TEXT_ON_BRIGHT, 0.12).as_color()),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+    .unwrap_or(Shader::SolidColor(color.as_color()));
+    // Clipped, so that a fill shorter than the bar is thick follows the track's rounded end.
+    let clip = track.clip_mask(pixmap);
+    let fill = if vertical {
+        Rect::new(track.x, track.y + track.h - filled, track.w, filled, 0.0)
+    } else {
+        Rect::new(track.x, track.y, filled, track.h, 0.0)
+    };
+    fill.fill_with(pixmap, shader, clip.as_ref());
+
+    let overhang = (thickness * 0.22).clamp(1.0, 4.0).round();
+    let handle = if vertical {
+        Rect::new(
+            track.x - overhang,
+            track.y + track.h - grip_at - grip,
+            track.w + overhang * 2.0,
+            grip,
+            grip * 0.5,
+        )
+    } else {
+        Rect::new(
+            track.x + grip_at,
+            track.y - overhang,
+            grip,
+            track.h + overhang * 2.0,
+            grip * 0.5,
+        )
+    };
+    handle.fill(pixmap, theme::TEXT_PRIMARY);
 }
 
-pub fn create_unavailable_pixmap(width: u32, height: u32) -> Option<Pixmap> {
-    let mut pixmap = Pixmap::new(width, height)?;
-    fill_background(&mut pixmap, COLOR_TRANSPARENT);
-
-    let min_side = width.min(height) as f32;
-    let inset = (min_side * 0.22).max(8.0);
-    let stroke_width = (min_side * 0.12).max(4.0);
-    let w = width as f32;
-    let h = height as f32;
-
-    draw_diagonal_line(
-        &mut pixmap,
-        inset,
-        inset,
-        w - inset,
-        h - inset,
-        stroke_width,
-        COLOR_RED,
-    );
-    draw_diagonal_line(
-        &mut pixmap,
-        w - inset,
-        inset,
-        inset,
-        h - inset,
-        stroke_width,
-        COLOR_RED,
-    );
-
-    Some(pixmap)
+/// A segmented level meter in `area`, lit left to right, or bottom to top when it is taller than
+/// it is wide.
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentMeter {
+    pub area: Rect,
 }
 
-/// Convert Pixmap to raw RGBA bytes (no PNG encoding - much faster!)
+impl SegmentMeter {
+    /// Segment `index` on whole pixels, so every segment is equally sharp.
+    fn segment(&self, index: u8) -> Rect {
+        let Rect { x, y, w, h, .. } = self.area;
+        let vertical = h > w;
+        let length = if vertical { h } else { w };
+        let pitch = (length / METER_SEGMENTS as f32).floor().max(2.0);
+        let gap = (pitch * 0.3).round().max(1.0);
+        let size = pitch - gap;
+        // What rounding the pitch left over goes to both ends.
+        let start = ((length - pitch * METER_SEGMENTS as f32 + gap) * 0.5).floor();
+        let offset = start + index as f32 * pitch;
+        if vertical {
+            Rect::new(x, y + h - offset - size, w, size, 1.0)
+        } else {
+            Rect::new(x + offset, y, size, h, 1.0)
+        }
+    }
+
+    /// The unlit segments, which belong to the cached part of the image.
+    pub fn draw_track(&self, pixmap: &mut Pixmap) {
+        for index in 0..METER_SEGMENTS {
+            self.segment(index).fill(pixmap, theme::METER_OFF);
+        }
+    }
+
+    pub fn draw_level(&self, pixmap: &mut Pixmap, params: &RenderParams) {
+        let lit = crate::meter::segments_lit(params.meter_value);
+        let peak = crate::meter::segments_lit(params.meter_peak);
+        for index in (0..lit).chain((peak > lit).then(|| peak - 1)) {
+            let position = (index as f32 + 0.5) / METER_SEGMENTS as f32;
+            self.segment(index)
+                .fill(pixmap, params.meter_color_at(position));
+        }
+    }
+}
+
+/// Draw `content` on a layer of its own and put a soft dark shadow underneath it.
+///
+/// This is what keeps white text and icons readable on a light or busy background. On a dark one
+/// it cannot be seen.
+pub fn with_shadow(width: u32, height: u32, content: impl FnOnce(&mut Pixmap)) -> Option<Pixmap> {
+    const RADIUS: usize = 2;
+    /// Blurring thins out narrow strokes, so the coverage is boosted before it is capped.
+    const GAIN: f32 = 2.6;
+    const MAX_ALPHA: f32 = 190.0;
+
+    let mut layer = Pixmap::new(width, height)?;
+    content(&mut layer);
+
+    let mut alpha: Vec<f32> = layer.pixels().iter().map(|p| p.alpha() as f32).collect();
+    for _ in 0..2 {
+        blur_rows(&mut alpha, width as usize, RADIUS);
+        blur_columns(&mut alpha, width as usize, RADIUS);
+    }
+
+    let mut out = Pixmap::new(width, height)?;
+    // One pixel down, as if lit from above.
+    let shifted = out.pixels_mut().iter_mut().skip(width as usize);
+    for (pixel, coverage) in shifted.zip(&alpha) {
+        let a = (coverage * GAIN).min(MAX_ALPHA) as u8;
+        *pixel = PremultipliedColorU8::from_rgba(0, 0, 0, a).unwrap_or(*pixel);
+    }
+    draw_pixmap(&mut out, &layer, 0, 0);
+    Some(out)
+}
+
+fn blur_rows(values: &mut [f32], width: usize, radius: usize) {
+    let mut source = vec![0.0; width];
+    for row in values.chunks_exact_mut(width) {
+        source.copy_from_slice(row);
+        blur_line(&source, radius, |i, value| row[i] = value);
+    }
+}
+
+fn blur_columns(values: &mut [f32], width: usize, radius: usize) {
+    let mut source = vec![0.0; values.len() / width];
+    for column in 0..width {
+        for (i, value) in source.iter_mut().enumerate() {
+            *value = values[i * width + column];
+        }
+        blur_line(&source, radius, |i, value| {
+            values[i * width + column] = value;
+        });
+    }
+}
+
+/// Moving average over `radius` values to each side.
+fn blur_line(source: &[f32], radius: usize, mut set: impl FnMut(usize, f32)) {
+    let window = (radius * 2 + 1) as f32;
+    let mut sum: f32 = source.iter().take(radius).sum();
+    for i in 0..source.len() {
+        sum += source.get(i + radius).copied().unwrap_or(0.0);
+        set(i, sum / window);
+        if i >= radius {
+            sum -= source[i - radius];
+        }
+    }
+}
+
+pub fn draw_pixmap(pixmap: &mut Pixmap, image: &Pixmap, x: i32, y: i32) {
+    draw_pixmap_with_opacity(pixmap, image, x, y, 1.0);
+}
+
+fn draw_pixmap_with_opacity(pixmap: &mut Pixmap, image: &Pixmap, x: i32, y: i32, opacity: f32) {
+    let paint = PixmapPaint {
+        opacity,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(x, y, image.as_ref(), &paint, Transform::identity(), None);
+}
+
+/// Draw a straight-alpha image centred on a point.
+pub fn draw_image(pixmap: &mut Pixmap, image: &RgbaImage, (cx, cy): (f32, f32), opacity: f32) {
+    let (width, height) = image.dimensions();
+    let mut data = image.as_raw().clone();
+    for pixel in data.as_chunks_mut::<4>().0 {
+        let color = tiny_skia::ColorU8::from_rgba(pixel[0], pixel[1], pixel[2], pixel[3]);
+        let color = color.premultiply();
+        pixel.copy_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    let image = IntSize::from_wh(width, height).and_then(|size| Pixmap::from_vec(data, size));
+    if let Some(image) = image {
+        let x = (cx - width as f32 * 0.5).round() as i32;
+        let y = (cy - height as f32 * 0.5).round() as i32;
+        draw_pixmap_with_opacity(pixmap, &image, x, y, opacity);
+    }
+}
+
+/// The finished frame as straight-alpha RGBA bytes.
 pub fn pixmap_to_rgba(pixmap: Pixmap) -> (Vec<u8>, u32, u32) {
     let (width, height) = (pixmap.width(), pixmap.height());
-    (pixmap.take(), width, height)
-}
-
-pub fn create_filled_pixmap(width: u32, height: u32, color: Rgba) -> Option<Pixmap> {
-    let mut pixmap = Pixmap::new(width, height)?;
-    fill_background(&mut pixmap, color);
-    Some(pixmap)
-}
-
-/// A dimmed placeholder with a centred one-line reason, for an app action with nothing to
-/// control. Shared by every renderer's `render_idle_internal`.
-pub fn create_idle_pixmap(
-    width: u32,
-    height: u32,
-    message: &str,
-    text_size: f32,
-) -> Option<Pixmap> {
-    let mut pixmap = create_filled_pixmap(width, height, theme::IDLE_BG)?;
-    let text_w = width as f32 - theme::PAD * 2.0;
-    let label = truncate_to_width(message, text_w, text_size);
-    draw_text(
-        &mut pixmap,
-        &label,
-        Rect::new(
-            theme::PAD,
-            (height as f32 - text_size) * 0.5,
-            text_w,
-            text_size * 1.4,
-            0.0,
-        ),
-        &TextStyle::new(text_size, theme::TEXT_IDLE, TextAlign::Center),
-    );
-    Some(pixmap)
-}
-
-/// Source-over blit of an RGBA image onto `pixmap`.
-///
-/// Shared by the icon compositing in every renderer and by the text pipeline; previously each
-/// renderer carried its own copy of this loop.
-pub fn blit_rgba8(pixmap: &mut Pixmap, rgba: &RgbaImage, dest_x: i32, dest_y: i32) {
-    blit(pixmap, rgba, dest_x, dest_y, None);
-}
-
-/// Source-over blit of `rgba`'s *coverage* tinted with `color`.
-///
-/// The source RGB is ignored and its alpha is scaled by `color.a`, so one rasterised mask can
-/// be drawn as a shadow, a halo and the glyphs themselves without re-rasterising.
-pub fn blit_alpha_tinted(
-    pixmap: &mut Pixmap,
-    rgba: &RgbaImage,
-    dest_x: i32,
-    dest_y: i32,
-    color: Rgba,
-) {
-    if color.a == 0 {
-        return;
-    }
-    blit(pixmap, rgba, dest_x, dest_y, Some(color));
-}
-
-fn blit(pixmap: &mut Pixmap, rgba: &RgbaImage, dest_x: i32, dest_y: i32, tint: Option<Rgba>) {
-    let (pw, ph) = (pixmap.width() as i32, pixmap.height() as i32);
-    let tint_scale = tint.map_or(1.0, |c| c.a as f32 / 255.0);
-
-    for (ix, iy, pixel) in rgba.enumerate_pixels() {
-        let px = dest_x + ix as i32;
-        let py = dest_y + iy as i32;
-        if px < 0 || py < 0 || px >= pw || py >= ph {
-            continue;
-        }
-
-        let src_a = (pixel[3] as f32 / 255.0) * tint_scale;
-        if src_a <= 0.0 {
-            continue;
-        }
-        let (src_r, src_g, src_b) = match tint {
-            Some(c) => (c.r, c.g, c.b),
-            None => (pixel[0], pixel[1], pixel[2]),
-        };
-
-        let idx = ((py as u32 * pixmap.width() + px as u32) * 4) as usize;
-        let data = pixmap.data_mut();
-        let dst_r = data[idx] as f32;
-        let dst_g = data[idx + 1] as f32;
-        let dst_b = data[idx + 2] as f32;
-        let dst_a = data[idx + 3] as f32 / 255.0;
-        let out_a = src_a + dst_a * (1.0 - src_a);
-
-        let blend = |src: u8, dst: f32| -> u8 {
-            if out_a <= 0.0 {
-                0
-            } else {
-                (((src as f32 * src_a) + (dst * dst_a * (1.0 - src_a))) / out_a).round() as u8
+    let mut data = pixmap.take();
+    for pixel in data.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u32;
+        if alpha != 0 && alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
             }
-        };
-
-        data[idx] = blend(src_r, dst_r);
-        data[idx + 1] = blend(src_g, dst_g);
-        data[idx + 2] = blend(src_b, dst_b);
-        data[idx + 3] = (out_a * 255.0).round() as u8;
+        }
     }
+    (data, width, height)
 }
 
-/// A dark halo drawn from a coverage mask so white content survives a light or busy background.
-/// This is what replaces the opaque panel the strip used to paint.
-#[derive(Debug, Clone, Copy)]
-pub struct OutlineSpec {
-    /// Applied once per offset in [`HALO_DISC`]. Overlapping blits accumulate, so the halo is
-    /// dense against the glyph edge and falls off naturally outwards — a single thin ring is
-    /// not enough to separate white text from a white background.
-    pub halo: Rgba,
-    pub drop: Rgba,
-    pub drop_offset: (i32, i32),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Every integer offset inside a radius-2 disc, excluding the centre.
-const HALO_DISC: [(i32, i32); 12] = [
-    (0, -2),
-    (0, -1),
-    (0, 1),
-    (0, 2),
-    (-2, 0),
-    (-1, 0),
-    (1, 0),
-    (2, 0),
-    (-1, -1),
-    (1, -1),
-    (-1, 1),
-    (1, 1),
-];
+    /// Both hosts read straight alpha; handing them premultiplied values darkened every soft edge.
+    #[test]
+    fn frames_have_straight_alpha() {
+        let mut pixmap = Pixmap::new(4, 4).unwrap();
+        Rect::new(0.0, 0.0, 4.0, 4.0, 0.0).fill(&mut pixmap, Rgba::new(200, 100, 40, 128));
+        let (data, _, _) = pixmap_to_rgba(pixmap);
+        for (got, want) in data[..4].iter().zip([200u8, 100, 40, 128]) {
+            assert!(got.abs_diff(want) <= 1, "{:?}", &data[..4]);
+        }
+    }
 
-/// Draw `spec` around `mask`'s coverage. Call before blitting the content itself.
-pub fn blit_outline(pixmap: &mut Pixmap, mask: &RgbaImage, x: i32, y: i32, spec: &OutlineSpec) {
-    let (dx, dy) = spec.drop_offset;
-    blit_alpha_tinted(pixmap, mask, x + dx, y + dy, spec.drop);
-    for (dx, dy) in HALO_DISC {
-        blit_alpha_tinted(pixmap, mask, x + dx, y + dy, spec.halo);
+    #[test]
+    fn meter_segments_are_whole_pixels_inside_the_area() {
+        for area in [
+            Rect::new(10.0, 60.0, 180.0, 7.0, 0.0),
+            Rect::new(90.0, 40.0, 12.0, 210.0, 0.0),
+            Rect::new(45.0, 20.0, 6.0, 104.0, 0.0),
+        ] {
+            let meter = SegmentMeter { area };
+            for index in 0..METER_SEGMENTS {
+                let s = meter.segment(index);
+                assert_eq!((s.x.fract(), s.y.fract()), (0.0, 0.0));
+                assert!(s.w >= 1.0 && s.h >= 1.0);
+                assert!(s.x >= area.x && s.x + s.w <= area.x + area.w, "{s:?}");
+                assert!(s.y >= area.y && s.y + s.h <= area.y + area.h, "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_neutral_meter_colour_means_the_default() {
+        let mut params = RenderParams {
+            meter_color: Some((0, 0, 0, 255)),
+            meter_invert: true,
+            ..Default::default()
+        };
+        assert_eq!(params.meter_color_at(0.1), theme::METER_GOOD);
+        params.meter_color = Some((250, 100, 200, 255));
+        assert_eq!(params.meter_color_at(0.1), Rgba::rgb(5, 155, 55));
+        params.meter_invert = false;
+        assert_eq!(params.meter_color_at(0.1), Rgba::rgb(250, 100, 200));
+        assert_eq!(params.meter_color_at(0.99), theme::METER_CLIP);
+        params.muted = true;
+        assert_eq!(params.meter_color_at(0.99), theme::MUTED_ACCENT);
     }
 }

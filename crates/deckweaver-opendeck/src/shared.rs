@@ -69,14 +69,11 @@ fn spawn_update_loop() {
                     let _ = instance.set_image(Some(data_uri), None).await;
                 }
 
-                // If the label needs updating, do it now. Safe to send unconditionally: a title
-                // only reaches the strip if the layout declares a "title" text item (ours is a
-                // lone pixmap), and only reaches the UI if the state sets ShowTitle (ours is
-                // false), so it never lands on top of the dial the knob renderer already drew.
-                if let Some(label) = update.label {
-                    let _ = instance
-                        .set_title(Some(label.chars().take(25).collect::<String>()), None)
-                        .await;
+                // Both the strip and the keys draw the device name themselves. A key's title is
+                // cleared instead of left alone because older versions put the name there, and
+                // OpenDeck keeps titles in the profile.
+                if update.label.is_some() {
+                    let _ = instance.set_title(Some(String::new()), None).await;
                 }
             }
         }
@@ -125,6 +122,9 @@ pub struct ActionSettings {
     /// Knob only. When set, a touch-strip tap toggles mute and a dial press cycles the mute
     /// profile (hold toggles the mix), the reverse of the default. `None` means off.
     pub swap_press_and_tap: Option<bool>,
+    /// Set for the renderer by [`ActionSettings::as_switch_key`], never stored.
+    #[serde(skip)]
+    pub is_switch_key: bool,
 }
 
 impl ActionSettings {
@@ -142,11 +142,18 @@ impl ActionSettings {
         value.clamp(min, max)
     }
 
-    /// Settings for a key that is a toggle rather than a volume step (the output/input switches
-    /// and the route toggle): a step of 0 makes the shared button renderer draw it without a
-    /// +/- symbol.
+    /// Settings for a key that is a toggle rather than a volume step (the route toggle): a step
+    /// of 0 makes the shared button renderer draw it without a +/- symbol.
     pub fn as_toggle_key(&self) -> Self {
         self.with_volume_step(0)
+    }
+
+    /// Settings for the output/input switches, which change neither volume nor mute.
+    pub fn as_switch_key(&self) -> Self {
+        Self {
+            is_switch_key: true,
+            ..self.as_toggle_key()
+        }
     }
 
     /// A copy with `volume_step` resolved, as handed to the renderer.
@@ -256,7 +263,10 @@ fn build_config(
         config.icon_png = crate::fa_icons::fa_icon_to_png(slug).map(Into::into);
     }
 
-    // Route toggle only; the core draws the key muted-looking while the route is off.
+    // The update loop clears the key's title, so the name is ours to draw.
+    config.show_name = true;
+    config.button_overlay = !settings.is_switch_key;
+    // Route toggle only; the core shows whether the route is on.
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
     if action_type == ActionType::Knob {
@@ -435,6 +445,8 @@ mod tests {
     fn toggle_keys_render_without_a_volume_symbol() {
         assert_eq!(with_step(None).as_toggle_key().volume_step, Some(0));
         assert_eq!(with_step(Some(7)).as_toggle_key().volume_step, Some(0));
+        let switch = with_step(None).as_switch_key();
+        assert_eq!((switch.volume_step, switch.is_switch_key), (Some(0), true));
     }
 
     #[test]

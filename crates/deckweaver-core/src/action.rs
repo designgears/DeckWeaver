@@ -1,9 +1,10 @@
 use crate::devices::{Device, DeviceType};
+use crate::meter::{Meter, segments_lit};
 use parking_lot::RwLock;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionType {
@@ -29,7 +30,12 @@ pub struct ActionConfig {
     pub is_top: bool,
     pub icon_png: Option<Arc<[u8]>>,
     pub icon_path: Option<String>,
+    /// Buttons only: off for a key that is neither a volume nor a mute key, i.e. the output and
+    /// input switches.
     pub button_overlay: bool,
+    /// Buttons and sliders: draw the device name on the key. Off when the host lays its own label
+    /// over it. The encoder strip always shows the name.
+    pub show_name: bool,
     pub source_mix_b: bool,
     pub mute_profile_index: u8,
     pub mute_profile_muted: bool,
@@ -44,6 +50,8 @@ pub struct ActionConfig {
     /// Route toggle only: the target whose route from `device_id` (a source) the key flips. The
     /// key renders as a toggle that reads muted while the route is off.
     pub route_target_id: Option<String>,
+    /// Name of that target, populated by the render loop.
+    pub route_target_name: Option<String>,
 }
 
 impl ActionConfig {
@@ -65,6 +73,7 @@ impl ActionConfig {
             icon_png: None,
             icon_path: None,
             button_overlay: true,
+            show_name: false,
             source_mix_b: false,
             mute_profile_index: 0,
             mute_profile_muted: false,
@@ -73,6 +82,7 @@ impl ActionConfig {
             routed_to: None,
             app_icon_path: None,
             route_target_id: None,
+            route_target_name: None,
         }
     }
 }
@@ -157,7 +167,7 @@ pub struct CachedBaseRender {
 pub struct ActionState {
     pub config: ActionConfig,
     pub device: Option<Device>,
-    pub meter_value: AtomicU8,
+    pub meter: Meter,
     pub last_render_hash: AtomicU64,
     pub last_label: RwLock<Option<String>>,
     /// The last icon asked for, keyed by its source. An icon that could not be decoded is cached
@@ -171,7 +181,7 @@ impl ActionState {
         Self {
             config,
             device: None,
-            meter_value: AtomicU8::new(0),
+            meter: Meter::default(),
             // Force first frame to render even when device/meter state hashes to 0.
             last_render_hash: AtomicU64::new(u64::MAX),
             last_label: RwLock::new(None),
@@ -183,27 +193,26 @@ impl ActionState {
     pub fn base_hash(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         if let Some(ref device) = self.device {
-            // The knob renderer draws the device name into the base image, so a rename has to
-            // invalidate the cached base.
+            // The device name is drawn into the base image, so a rename has to invalidate the
+            // cached base.
             hash_device_state(device, &mut hasher);
         }
         self.config.volume_bar_color.hash(&mut hasher);
-        self.config.meter_color.hash(&mut hasher);
-        self.config.meter_invert.hash(&mut hasher);
         self.config.meters_enabled.hash(&mut hasher);
+        self.config.show_name.hash(&mut hasher);
         if let Some(ref icon_png) = self.config.icon_png {
             icon_png.hash(&mut hasher);
         }
         self.config.icon_path.hash(&mut hasher);
         self.config.app_icon_path.hash(&mut hasher);
         self.config.routed_to.hash(&mut hasher);
-        self.config.route_target_id.hash(&mut hasher);
         match self.config.action_type {
             ActionType::Slider => {
                 self.config.orientation.hash(&mut hasher);
                 self.config.is_top.hash(&mut hasher);
             }
-            ActionType::Button => self.config.button_overlay.hash(&mut hasher),
+            // Drawn whole, never from a cached base.
+            ActionType::Button => {}
             ActionType::Knob => self.config.hash_knob_settings(&mut hasher),
         }
         hasher.finish()
@@ -258,12 +267,9 @@ impl ActionState {
         changed
     }
 
-    pub fn get_meter(&self) -> u8 {
-        self.meter_value.load(Ordering::Relaxed)
-    }
-
-    pub fn set_meter(&self, value: u8) {
-        self.meter_value.store(value, Ordering::Relaxed);
+    /// Move the meter one frame towards the level the backend last reported.
+    pub fn set_meter(&mut self, value: u8) {
+        self.meter.advance(value);
     }
 
     pub fn render_hash(&self) -> u64 {
@@ -278,11 +284,15 @@ impl ActionState {
         self.config.orientation.hash(&mut hasher);
         self.config.is_top.hash(&mut hasher);
         self.config.button_overlay.hash(&mut hasher);
+        self.config.show_name.hash(&mut hasher);
+        self.config.route_target_name.hash(&mut hasher);
         if self.config.action_type == ActionType::Knob {
             self.config.hash_knob_settings(&mut hasher);
         }
         if self.config.shows_meter() {
-            self.get_meter().hash(&mut hasher);
+            // Only as fine as it is drawn: a level moving within a segment changes nothing.
+            segments_lit(self.meter.level).hash(&mut hasher);
+            segments_lit(self.meter.peak).hash(&mut hasher);
         }
 
         if let Some(ref device) = self.device {
@@ -375,8 +385,20 @@ mod tests {
     }
 
     #[test]
+    fn a_meter_that_looks_the_same_is_not_redrawn() {
+        let mut state = ActionState::new(config());
+        for _ in 0..10 {
+            state.set_meter(50);
+        }
+        assert!(state.needs_render());
+        state.set_meter(48);
+        assert_eq!(state.meter.level, 48);
+        assert!(!state.needs_render());
+    }
+
+    #[test]
     fn meter_change_triggers_render() {
-        let state = ActionState::new(config());
+        let mut state = ActionState::new(config());
         assert!(state.needs_render());
         state.set_meter(17);
         assert!(state.needs_render());
@@ -428,7 +450,7 @@ mod tests {
         let mut config = config();
         config.action_type = ActionType::Button;
         assert!(config.meters_enabled, "on by default, for buttons too");
-        let state = ActionState::new(config);
+        let mut state = ActionState::new(config);
         assert!(state.needs_render());
         state.set_meter(17);
         assert!(!state.needs_render());

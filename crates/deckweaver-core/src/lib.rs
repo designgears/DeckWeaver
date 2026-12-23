@@ -7,6 +7,7 @@ mod devices;
 mod dimensions;
 mod focus;
 mod icon_loader;
+mod meter;
 mod pulse;
 mod render;
 
@@ -27,4 +28,8 @@ pub use pulse::{
     app_key_from_device_id, is_focused_device_id, AppStream, PulseBackend, APP_DEVICE_PREFIX,
     FOCUSED_APP_KEY, FOCUSED_DEVICE_ID,
 };
-pub use render::{ButtonRenderer, KNOB_ICON_SIZE, KnobRenderer, RenderParams, SliderRenderer};
+pub use meter::METER_SEGMENTS;
+pub use render::{
+    ButtonRenderer, KEY_ICON_RATIO, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
+    SliderHalf, SliderRenderer,
+};

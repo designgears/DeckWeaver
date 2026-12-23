@@ -1,165 +1,182 @@
+//! Single keys: volume up/down, mute, route toggle and device switch.
+
 use super::common::*;
+use super::glyphs::Glyph;
+use super::text::{Align, TextStyle, Weight};
 use super::theme;
 use crate::action::CachedIcon;
 use tiny_skia::Pixmap;
 
-const LARGE_SYMBOL_RATIO: f32 = 0.5;
-const LARGE_LINE_WIDTH_RATIO: f32 = 0.13;
-const SMALL_SYMBOL_RATIO: f32 = 0.12;
-const SMALL_LINE_WIDTH_RATIO: f32 = 0.04;
-const CORNER_INSET_RATIO: f32 = 0.08;
-const ICON_INSET_RATIO: f32 = 0.25;
-const MIN_LINE_WIDTH: f32 = 2.0;
-const MIN_CORNER_INSET: f32 = 4.0;
+/// Box a key's icon is fitted into, as a fraction of the key.
+pub const ICON_RATIO: f32 = 0.36;
+/// Below this a key has no room for a name (a key action on a 72px encoder slot).
+const MIN_SIZE_FOR_NAME: u32 = 100;
+
+/// What pressing the key does, which decides what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    /// Turns the route from one source into one target on and off.
+    Route,
+    /// Moves a PipeWeaver device to other hardware.
+    Switch,
+}
 
 pub struct ButtonRenderer {
-    button_size: u32,
+    size: u32,
 }
 
 impl ButtonRenderer {
-    pub fn new(button_size: u32) -> Self {
-        Self { button_size }
+    pub fn new(size: u32) -> Self {
+        Self { size }
     }
 
-    /// `is_plus` picks the volume symbol; `None` draws a mute toggle instead.
-    pub fn render_internal_png(
+    pub fn render(
         &self,
-        is_plus: Option<bool>,
+        kind: KeyKind,
+        params: &RenderParams,
         icon: Option<&CachedIcon>,
-        is_muted: bool,
-        show_overlay: bool,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        let size = self.button_size as f32;
-        let mut pixmap = Pixmap::new(self.button_size, self.button_size)?;
-
-        if let Some(icon) = icon {
-            blit_rgba8(
-                &mut pixmap,
-                &icon.rgba8,
-                ((size - icon.width as f32) / 2.0) as i32,
-                ((size - icon.height as f32) / 2.0) as i32,
-            );
-        }
-
-        if show_overlay {
-            self.draw_overlay(&mut pixmap, size, is_plus, icon.is_some(), is_muted);
-        }
-
+        let pixmap = with_shadow(self.size, self.size, |pixmap| {
+            if params.show_name {
+                self.draw_name(pixmap, params);
+            }
+            self.draw_symbol(pixmap, kind, params, icon);
+            match kind {
+                KeyKind::VolumeUp | KeyKind::VolumeDown => self.draw_level(pixmap, params),
+                KeyKind::Mute if params.muted => self.draw_pill(pixmap, "Muted", theme::MUTE),
+                KeyKind::Mute => self.draw_level(pixmap, params),
+                KeyKind::Route if params.muted => self.draw_pill(pixmap, "Off", theme::TRACK),
+                KeyKind::Route => self.draw_pill(pixmap, "On", params.accent_color()),
+                KeyKind::Switch if params.muted => self.draw_pill(pixmap, "Muted", theme::MUTE),
+                KeyKind::Switch => {}
+            }
+        })?;
         Some(pixmap_to_rgba(pixmap))
     }
 
-    /// Dimmed placeholder with a reason, used instead of the fault cross when an app action simply
-    /// has nothing playing to control.
-    pub fn render_idle_internal(&self, message: &str) -> Option<(Vec<u8>, u32, u32)> {
-        Some(pixmap_to_rgba(create_idle_pixmap(
-            self.button_size,
-            self.button_size,
-            message,
-            theme::LABEL_SIZE,
-        )?))
+    /// `value` on a 144px key, scaled to this one.
+    fn scaled(&self, value: f32) -> f32 {
+        value * self.size as f32 / 144.0
     }
 
-    pub fn render_unavailable_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        Some(pixmap_to_rgba(create_unavailable_pixmap(
-            self.button_size,
-            self.button_size,
-        )?))
+    fn draw_name(&self, pixmap: &mut Pixmap, params: &RenderParams) {
+        if self.size < MIN_SIZE_FOR_NAME {
+            return;
+        }
+        let center = self.size as f32 * 0.5;
+        let width = self.size as f32 - self.scaled(16.0);
+        let mut line = |text: &str, cy: f32, size: f32, color: Rgba| {
+            TextStyle::new(self.scaled(size), Weight::SemiBold, color, Align::Center).draw_fitted(
+                pixmap,
+                text,
+                (center, self.scaled(cy)),
+                width,
+                self.scaled(size * 0.76),
+            );
+        };
+        match params.route_target.as_deref() {
+            // A route has two ends.
+            Some(target) => {
+                line(&params.name, 16.0, 18.0, theme::TEXT_PRIMARY);
+                line(target, 38.0, 16.0, theme::TEXT_SECONDARY);
+            }
+            None => line(&params.name, 19.0, 20.0, theme::TEXT_PRIMARY),
+        }
     }
 
-    pub fn render_loading_internal(&self) -> Option<(Vec<u8>, u32, u32)> {
-        Some(pixmap_to_rgba(create_filled_pixmap(
-            self.button_size,
-            self.button_size,
-            COLOR_TRANSPARENT,
-        )?))
-    }
-
-    fn draw_overlay(
+    fn draw_symbol(
         &self,
         pixmap: &mut Pixmap,
-        size: f32,
-        is_plus: Option<bool>,
-        has_icon: bool,
-        is_muted: bool,
+        kind: KeyKind,
+        params: &RenderParams,
+        icon: Option<&CachedIcon>,
     ) {
-        if let Some(is_plus) = is_plus {
-            let (cx, cy, sym_size, line_width) = self.symbol_layout(size, has_icon);
-            draw_symbol(pixmap, cx, cy, sym_size, line_width, COLOR_WHITE, is_plus);
-        } else if has_icon {
-            if is_muted {
-                self.draw_icon_mute_slash(pixmap, size);
-            }
-            self.draw_corner_toggle_hint(pixmap, size);
-        } else if is_muted {
-            self.draw_center_mute_slash(pixmap, size);
-        }
+        let cy = match kind {
+            KeyKind::Route => 76.0,
+            KeyKind::Switch if !params.muted => 78.0,
+            _ => 62.0,
+        };
+        let center = (self.size as f32 * 0.5, self.scaled(cy));
+        let accent = params.accent_color();
+
+        let Some(icon) = icon else {
+            let (glyph, color) = match kind {
+                KeyKind::VolumeUp => (Glyph::SpeakerPlus, theme::TEXT_PRIMARY),
+                KeyKind::VolumeDown => (Glyph::SpeakerMinus, theme::TEXT_PRIMARY),
+                KeyKind::Mute if params.muted => (Glyph::SpeakerMuted, theme::MUTE),
+                KeyKind::Mute => (Glyph::Speaker, theme::TEXT_PRIMARY),
+                KeyKind::Route if params.muted => (Glyph::RouteOff, theme::TEXT_SECONDARY),
+                KeyKind::Route => (Glyph::Route, accent),
+                KeyKind::Switch => (Glyph::Switch, accent),
+            };
+            glyph.draw(pixmap, center, self.scaled(56.0), color);
+            return;
+        };
+
+        let dimmed = params.muted && matches!(kind, KeyKind::Mute | KeyKind::Route);
+        draw_image(pixmap, &icon.rgba8, center, if dimmed { 0.4 } else { 1.0 });
+        let (glyph, fill) = match kind {
+            KeyKind::VolumeUp => (Glyph::Plus, accent),
+            KeyKind::VolumeDown => (Glyph::Minus, accent),
+            KeyKind::Mute if params.muted => (Glyph::SpeakerMuted, theme::MUTE),
+            KeyKind::Mute => (Glyph::Speaker, theme::CONTROL_BG),
+            KeyKind::Route | KeyKind::Switch => return,
+        };
+        // On the icon's lower right corner.
+        let radius = self.scaled(15.0);
+        let offset = self.scaled(25.0);
+        let (x, y) = (center.0 + offset, center.1 + self.scaled(14.0));
+        Rect::new(x - radius, y - radius, radius * 2.0, radius * 2.0, radius).fill(pixmap, fill);
+        glyph.draw(pixmap, (x, y), radius * 1.25, fill.content_color());
     }
 
-    fn symbol_layout(&self, size: f32, has_icon: bool) -> (f32, f32, f32, f32) {
-        if has_icon {
-            let inset = (size * CORNER_INSET_RATIO).max(MIN_CORNER_INSET);
-            let sym = size * SMALL_SYMBOL_RATIO;
-            (
-                size - inset - sym / 2.0,
-                size - inset - sym / 2.0,
-                sym,
-                (size * SMALL_LINE_WIDTH_RATIO).max(MIN_LINE_WIDTH),
-            )
+    /// The current volume, as a number and a bar.
+    fn draw_level(&self, pixmap: &mut Pixmap, params: &RenderParams) {
+        let center = self.size as f32 * 0.5;
+        let (text, color) = if params.muted {
+            ("Muted".to_string(), theme::MUTE_TEXT)
         } else {
-            let center = size / 2.0;
-            (
-                center,
-                center,
-                size * LARGE_SYMBOL_RATIO,
-                (size * LARGE_LINE_WIDTH_RATIO).max(3.0),
-            )
-        }
-    }
-
-    fn draw_icon_mute_slash(&self, pixmap: &mut Pixmap, size: f32) {
-        let inset = (size * ICON_INSET_RATIO).max(MIN_CORNER_INSET);
-        let icon_size = size - inset * 2.0;
-        draw_diagonal_line(
+            (format!("{}%", params.volume), theme::TEXT_PRIMARY)
+        };
+        TextStyle::new(self.scaled(20.0), Weight::Bold, color, Align::Center).draw(
             pixmap,
+            &text,
+            center,
+            self.scaled(108.0),
+        );
+        let inset = self.scaled(14.0).round();
+        let height = self.scaled(8.0).round();
+        let track = Rect::new(
             inset,
-            inset,
-            inset + icon_size,
-            inset + icon_size,
-            6.0,
-            COLOR_RED,
+            self.scaled(126.0).round(),
+            self.size as f32 - inset * 2.0,
+            height,
+            height * 0.5,
         );
+        draw_volume_bar(pixmap, track, params.volume, params.fill_color());
     }
 
-    fn draw_center_mute_slash(&self, pixmap: &mut Pixmap, size: f32) {
-        let center = size / 2.0;
-        let sym_size = size * LARGE_SYMBOL_RATIO;
-        let offset = sym_size * 0.35;
-        draw_diagonal_line(
-            pixmap,
-            center - offset,
-            center - offset,
-            center + offset,
-            center + offset,
-            6.0,
-            COLOR_RED,
+    fn draw_pill(&self, pixmap: &mut Pixmap, label: &str, fill: Rgba) {
+        let style = TextStyle::new(
+            self.scaled(18.0),
+            Weight::Bold,
+            fill.content_color(),
+            Align::Center,
         );
-    }
-
-    fn draw_corner_toggle_hint(&self, pixmap: &mut Pixmap, size: f32) {
-        let inset = (size * CORNER_INSET_RATIO).max(MIN_CORNER_INSET);
-        let corner_sym = size * SMALL_SYMBOL_RATIO;
-        let corner_cx = size - inset - corner_sym / 2.0;
-        let corner_cy = size - inset - corner_sym / 2.0;
-        let corner_width = (size * SMALL_LINE_WIDTH_RATIO).max(MIN_LINE_WIDTH);
-        let corner_offset = corner_sym * 0.35;
-        draw_diagonal_line(
-            pixmap,
-            corner_cx + corner_offset,
-            corner_cy - corner_offset,
-            corner_cx - corner_offset,
-            corner_cy + corner_offset,
-            corner_width,
-            COLOR_WHITE,
+        let width = (style.width(label) + self.scaled(28.0)).round();
+        let height = self.scaled(28.0).round();
+        let pill = Rect::new(
+            ((self.size as f32 - width) * 0.5).round(),
+            self.scaled(106.0).round(),
+            width,
+            height,
+            height * 0.5,
         );
+        pill.fill(pixmap, fill);
+        let (cx, cy) = pill.center();
+        style.draw(pixmap, label, cx, cy);
     }
 }
