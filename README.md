@@ -12,18 +12,18 @@ It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamCon
 
 | Action | Goes on | What it does |
 |:---:|---|---|
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[Knob](#dials) | Dial | Volume, mute and mix of a PipeWeaver device |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="44" alt="" /><br />[Volume](#volume-and-mute-keys) | Key | Volume up, volume down or mute |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="44" alt="" /><br />[Slider](#sliders) | Two keys | A volume slider across two keys |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="44" alt="" /><br />[Route](#route-toggle) | Key | Turns the route from a source into a target on or off |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="44" alt="" /><br />[Switch](#output-and-input-switches) | Key | Moves an output or input to another physical device |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/default.png" width="44" alt="" /><br />[Default](#default-device) | Key | Makes a device the system's default output or input |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="44" alt="" /><br />[Filter](#filters) | Dial or key | Changes the gain, removes noise, or bleeps |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="44" alt="" /><br />[Send App](#send-app) | Key | Moves the app you're using to a PipeWeaver channel |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A knob, volume key or slider for one app, or for the app you're using |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clip.png" width="44" alt="" /><br />[Save Clip](#save-clip) | Key | Saves the last seconds of what you heard or said |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[Channel Volume Dial](#dials) | Dial | Volume, mute and mix of a PipeWeaver device |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="44" alt="" /><br />[Channel Volume or Mute](#volume-and-mute-keys) | Key | Volume up, volume down or mute |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="44" alt="" /><br />[Channel Volume Slider](#sliders) | Two keys | A volume slider across two keys |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="44" alt="" /><br />[Turn Route On or Off](#routes) | Key | Turns the route from a source into a target on or off |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="44" alt="" /><br />[Switch Output / Input Device](#switch-devices) | Key | Moves an output or input to another physical device |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/default.png" width="44" alt="" /><br />[Set Default Device](#default-device) | Key | Makes a device the system's default output or input |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/filter.png" width="44" alt="" /><br />[Gain, Noise or Bleep](#filters) | Dial or key | Changes the gain, removes noise, or bleeps |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/send.png" width="44" alt="" /><br />[Send App to Channel](#send-app-to-channel) | Key | Moves the app you're using to a PipeWeaver channel |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A volume dial, key or slider for one app, or for the app you're using |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clip.png" width="44" alt="" /><br />[Save Audio Clip](#save-audio-clip) | Key | Saves the last seconds of what you heard or said |
 | <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/sound.png" width="44" alt="" /><br />[Play Sound](#play-sound) | Key | Plays a file, your newest clip or a random sound |
-| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clips.png" width="44" alt="" /><br />[Clips Knob](#clips-knob) | Dial | Browses your clips and plays them |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/clips.png" width="44" alt="" /><br />[Browse and Play Clips](#browse-and-play-clips) | Dial | Browses your clips and plays them |
 
 In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. Dials, volume keys and sliders control either kind.
 
@@ -78,7 +78,7 @@ On a source, volume keys and sliders work on mix A and Mute 1. Use a dial for mi
 
 Put the action on two keys next to each other, choose the same device, and set one key to each half. The top or right key raises the volume and the other lowers it. Hold either to keep going.
 
-### Route Toggle
+### Routes
 
 | On | Off |
 |:---:|:---:|
@@ -86,7 +86,7 @@ Put the action on two keys next to each other, choose the same device, and set o
 
 Sends a source to a target, or stops sending it. For example, you can hear your own microphone in your headphones only when you want to.
 
-### Output and input switches
+### Switch devices
 
 | Output | Input |
 |:---:|:---:|
@@ -125,7 +125,7 @@ Choose a PipeWeaver channel or a device plugged into the computer. For input, ch
 
 On a dial, turn to change the amount, and press or tap to switch the filter on or off. If the device doesn't have the filter yet, DeckWeaver adds it.
 
-### Send App
+### Send App to Channel
 
 | Send | Already there |
 |:---:|:---:|
@@ -139,7 +139,7 @@ Moves an app to a PipeWeaver channel, such as Music or Chat. It moves the app yo
 |:---:|:---:|:---:|:---:|
 | <img src="docs/images/deck/dial-app.png" width="200" alt="App dial for Browser" /> | <img src="docs/images/deck/app-key.png" width="110" alt="App volume up key" /> | <img src="docs/images/deck/app-mute.png" width="110" alt="App mute key" /> | <img src="docs/images/deck/app-slider.png" width="230" alt="App slider across two keys" /> |
 
-App Volume Knob, App Volume and App Volume Slider control one app instead of a PipeWeaver device. On the app dial, both a press and a tap mute. The dial also shows where the app is playing.
+App Volume Dial, App Volume or Mute, and App Volume Slider control one app instead of a PipeWeaver device. On the app dial, both a press and a tap mute. The dial also shows where the app is playing.
 
 - **They don't need PipeWeaver.** They talk to PipeWire or PulseAudio directly.
 - **An app is listed while it plays sound.** Once chosen, it stays set when the app closes and works again when it comes back.
@@ -156,11 +156,11 @@ App Volume Knob, App Volume and App Volume Slider control one app instead of a P
 | Other X11 desktops | ✅ |
 | GNOME on Wayland | ❌ |
 
-### Save Clip
+### Save Audio Clip
 
 | Listening | Saved |
 |:---:|:---:|
-| <img src="docs/images/deck/clip.png" width="110" alt="Save Clip key for Music, with a waveform and 30 seconds ready to save" /> | <img src="docs/images/deck/clip-saved.png" width="110" alt="Save Clip key just after a press" /> |
+| <img src="docs/images/deck/clip.png" width="110" alt="Save Audio Clip key for Music, with a waveform and 30 seconds ready to save" /> | <img src="docs/images/deck/clip-saved.png" width="110" alt="Save Clip key just after a press" /> |
 
 Something good just happened? Press the key, and the seconds before the press become a sound file. The key shows the sound it has right now and how many seconds there are.
 
@@ -168,7 +168,7 @@ Something good just happened? Press the key, and the seconds before the press be
 - **Keep** between 5 seconds and 2 minutes. Silence at the start and end is cut off.
 - **Find it** in `~/clips`, in a folder named after what you recorded. `latest.wav` there is always the newest one.
 
-Nothing is written to disk until you press the key. While a Save Clip key is on the deck, DeckWeaver keeps listening, so a microphone shows as in use.
+Nothing is written to disk until you press the key. While a Save Audio Clip key is on the deck, DeckWeaver keeps listening, so a microphone shows as in use.
 
 #### Trim before saving
 
@@ -191,7 +191,7 @@ Plays a sound file, the newest clip, or a random sound from a folder. For a file
 - **Play into** a PipeWeaver channel to let your call or stream hear it too, or into any other output.
 - **Formats:** WAV, MP3, FLAC, Ogg, M4A and more. Opus needs FFmpeg installed.
 
-### Clips Knob
+### Browse and Play Clips
 
 | Choosing | Playing |
 |:---:|:---:|
@@ -232,98 +232,98 @@ You need:
 | Setting | Actions | What it does |
 |---|---|---|
 | Device or app | All | What the action controls |
-| Mix | Knob | Starts the dial on mix A or B (OpenDeck only) |
-| System default | Default | Output or input |
-| Channel | Send App | Where the app goes |
-| Filter | Filter | Gain, noise removal or bleep |
-| Volume step | Knobs, keys, sliders | How far one step goes, 1–20%, or 1–12 dB for a filter |
+| Mix | Channel dial | Starts the dial on mix A or B (OpenDeck only) |
+| System default | Set Default Device | Output or input |
+| Channel | Send App to Channel | Where the app goes |
+| Filter | Gain, Noise or Bleep | Gain, noise removal or bleep |
+| Volume step | Dials, keys, sliders | How far one step goes, 1–20%, or 1–12 dB for a filter |
 | Repeat while held | Volume keys, gain keys, sliders | Time between steps while you hold the key, 50–1000 ms |
 | Orientation | Sliders | Vertical or horizontal |
 | Icon | All but sliders | Your own icon instead of the standard one |
-| Volume percentage | Knobs | Shows or hides the number |
-| Level meter | Knobs, sliders | Shows or hides the meter |
-| Record, length | Save Clip | What to listen to, and how much of it to keep |
-| Folder | Save Clip, Play Sound, Clips Knob | Where the clips or sounds are |
-| When pressed | Save Clip, Play Sound | Save or trim first; stop, start over, play on top, repeat or hold |
-| Boost | Save Clip, Play Sound, Clips Knob | Makes the sound up to 30 dB louder or quieter |
-| Play into | Play Sound, Clips Knob | The output to play the sound on |
-| Swap press and tap | Knob | Changes the [gestures](#dials) (OpenDeck only) |
+| Volume percentage | Dials | Shows or hides the number |
+| Level meter | Dials, sliders | Shows or hides the meter |
+| Record, length | Save Audio Clip | What to listen to, and how much of it to keep |
+| Folder | All clip actions | Where the clips or sounds are |
+| When pressed | Save Audio Clip, Play Sound | Save or trim first; stop, start over, play on top, repeat or hold |
+| Boost | All clip actions | Makes the sound up to 30 dB louder or quieter |
+| Play into | Play Sound, clips dial | The output to play the sound on |
+| Swap press and tap | Channel dial | Changes the [gestures](#dials) (OpenDeck only) |
 
 ### In OpenDeck
 
 The settings follow OpenDeck's language and your light or dark theme.
 
-**Knob**
+**Channel Volume Dial**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/dial-dark.png" />
-  <img src="docs/images/settings/dial-light.png" width="900" alt="Knob settings: device, mix, volume step, swap press and tap, icon, volume percentage and level meter" />
+  <img src="docs/images/settings/dial-light.png" width="900" alt="Channel Volume Dial settings: device, mix, volume step, swap press and tap, icon, volume percentage and level meter" />
 </picture>
 
-**Volume**
+**Channel Volume or Mute**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/volume-dark.png" />
-  <img src="docs/images/settings/volume-light.png" width="900" alt="Volume key settings: device, up, down or mute, volume step, repeat while held and icon" />
+  <img src="docs/images/settings/volume-light.png" width="900" alt="Channel Volume or Mute settings: device, up, down or mute, volume step, repeat while held and icon" />
 </picture>
 
 <details>
 <summary><b>More pictures:</b> every other action and the icon picker</summary>
 
-**Slider**
+**Channel Volume Slider**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/slider-dark.png" />
-  <img src="docs/images/settings/slider-light.png" width="900" alt="Slider settings: device, top or bottom half, volume step, repeat while held, orientation and level meter" />
+  <img src="docs/images/settings/slider-light.png" width="900" alt="Channel Volume Slider settings: device, top or bottom half, volume step, repeat while held, orientation and level meter" />
 </picture>
 
-**Route Toggle**
+**Turn Route On or Off**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/route-dark.png" />
-  <img src="docs/images/settings/route-light.png" width="900" alt="Route Toggle settings: source, target and icon" />
+  <img src="docs/images/settings/route-light.png" width="900" alt="Turn Route On or Off settings: source, target and icon" />
 </picture>
 
-**Output Switch**
+**Switch Output Device**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/output-dark.png" />
-  <img src="docs/images/settings/output-light.png" width="900" alt="Output Switch settings: hardware output, the device to switch it to, and icon" />
+  <img src="docs/images/settings/output-light.png" width="900" alt="Switch Output Device settings: hardware output, the device to switch it to, and icon" />
 </picture>
 
-**Default Device**
+**Set Default Device**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/default-dark.png" />
-  <img src="docs/images/settings/default-light.png" width="900" alt="Default Device settings: output or input, the device, and icon" />
+  <img src="docs/images/settings/default-light.png" width="900" alt="Set Default Device settings: output or input, the device, and icon" />
 </picture>
 
-**Filter**
+**Gain, Noise or Bleep**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/filter-dark.png" />
-  <img src="docs/images/settings/filter-light.png" width="900" alt="Filter settings: device, gain, noise or bleep, up, down or on and off, step, repeat while held, and icon" />
+  <img src="docs/images/settings/filter-light.png" width="900" alt="Gain, Noise or Bleep settings: device, gain, noise or bleep, up, down or on and off, step, repeat while held, and icon" />
 </picture>
 
-**Send App**
+**Send App to Channel**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/send-dark.png" />
-  <img src="docs/images/settings/send-light.png" width="900" alt="Send App settings: application, channel and icon" />
+  <img src="docs/images/settings/send-light.png" width="900" alt="Send App to Channel settings: application, channel and icon" />
 </picture>
 
-**App Volume Knob**
+**App Volume Dial**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/app-dark.png" />
-  <img src="docs/images/settings/app-light.png" width="900" alt="App Volume Knob settings: application set to the focused application, volume step, icon, volume percentage and level meter" />
+  <img src="docs/images/settings/app-light.png" width="900" alt="App Volume Dial settings: application set to the focused application, volume step, icon, volume percentage and level meter" />
 </picture>
 
-**Save Clip**
+**Save Audio Clip**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/clip-dark.png" />
-  <img src="docs/images/settings/clip-light.png" width="900" alt="Save Clip settings: what to record, length, save or trim first, folder, boost and icon" />
+  <img src="docs/images/settings/clip-light.png" width="900" alt="Save Audio Clip settings: what to record, length, save or trim first, folder, boost and icon" />
 </picture>
 
 **Play Sound**
@@ -333,11 +333,11 @@ The settings follow OpenDeck's language and your light or dark theme.
   <img src="docs/images/settings/sound-light.png" width="900" alt="Play Sound settings: a file, the newest clip or a random one, the file, the part of it to play, what a press does, boost, output and icon" />
 </picture>
 
-**Clips Knob**
+**Browse and Play Clips**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/clips-dark.png" />
-  <img src="docs/images/settings/clips-light.png" width="900" alt="Clips Knob settings: folder, boost, output and icon" />
+  <img src="docs/images/settings/clips-light.png" width="900" alt="Browse and Play Clips settings: folder, boost, output and icon" />
 </picture>
 
 **Icon picker**, with more than 2,000 [Font Awesome](https://fontawesome.com) icons to search
@@ -351,7 +351,7 @@ The settings follow OpenDeck's language and your light or dark theme.
 
 ### In StreamController
 
-StreamController shows the same actions with its own settings rows, and calls them "PipeWeaver Knob", "PipeWeaver Volume" and so on. A few things differ:
+StreamController shows the same actions with its own settings rows. A few things differ:
 
 - **Volume keys and sliders** use a signed volume step from −20 to 20. A positive step makes an up key or the top (or right) half of a slider, and a negative one makes a down key or the other half. On a volume key, `0` makes it a mute key. A gain key works the same way from −12 to 12 dB, where `0` switches it on and off.
 - **Icons** come from StreamController's icon packs or your own image files.
@@ -372,7 +372,7 @@ When an action has nothing to control, it says why:
 | <img src="docs/images/deck/notice-missing.png" width="110" alt="Device not found" /> | The chosen device isn't in PipeWeaver any more | Choose another device in the settings |
 | <img src="docs/images/deck/notice-silent.png" width="110" alt="No sound playing" /> | The chosen or focused app isn't playing anything | Nothing: the controls come back when it plays |
 
-A filter shows "Update PipeWeaver" if your PipeWeaver has no filters, and Send App shows "Channel not found" if its channel is gone. App actions show "No audio server" if PipeWire or PulseAudio can't be reached. Save Clip shows "Nothing to record" while it can't listen to what you chose.
+A filter shows "Update PipeWeaver" if your PipeWeaver has no filters, and Send App to Channel shows "Channel not found" if its channel is gone. App actions show "No audio server" if PipeWire or PulseAudio can't be reached. Save Audio Clip shows "Nothing to record" while it can't listen to what you chose.
 
 When you [open an issue](https://github.com/designgears/DeckWeaver/issues), include DeckWeaver's log from OpenDeck, after checking it for anything private. It's in this folder, in the file that starts with `com.designgears.deckweaver`:
 

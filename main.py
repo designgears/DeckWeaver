@@ -241,7 +241,7 @@ class DeckWeaver(PluginBase):
                 plugin_base=self,
                 action_base=ButtonAction,
                 action_id_suffix="Button",
-                action_name=self.lm.get("actions.button.name", "PipeWeaver Volume"),
+                action_name=self.lm.get("actions.button.name", "Channel Volume or Mute"),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
                     Input.Dial: ActionInputSupport.UNSUPPORTED,
@@ -257,7 +257,7 @@ class DeckWeaver(PluginBase):
                 action_id_suffix="SourceSwitchButton",
                 action_name=self.lm.get(
                     "actions.source_switch_button.name",
-                    "PipeWeaver Output Device Switch",
+                    "Switch Output Device",
                 ),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
@@ -274,7 +274,7 @@ class DeckWeaver(PluginBase):
                 action_id_suffix="PhysicalSourceSwitchButton",
                 action_name=self.lm.get(
                     "actions.physical_source_switch_button.name",
-                    "PipeWeaver Input Device Switch",
+                    "Switch Input Device",
                 ),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
@@ -291,7 +291,7 @@ class DeckWeaver(PluginBase):
                 action_id_suffix="RouteToggleButton",
                 action_name=self.lm.get(
                     "actions.route_toggle_button.name",
-                    "PipeWeaver Route Toggle",
+                    "Turn Route On or Off",
                 ),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
@@ -306,7 +306,7 @@ class DeckWeaver(PluginBase):
                 plugin_base=self,
                 action_base=SliderAction,
                 action_id_suffix="Slider",
-                action_name=self.lm.get("actions.slider.name", "PipeWeaver Slider"),
+                action_name=self.lm.get("actions.slider.name", "Channel Volume Slider"),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
                     Input.Dial: ActionInputSupport.UNSUPPORTED,
@@ -320,7 +320,7 @@ class DeckWeaver(PluginBase):
                 plugin_base=self,
                 action_base=AppKnobAction,
                 action_id_suffix="AppKnob",
-                action_name=self.lm.get("actions.app_knob.name", "App Volume Knob"),
+                action_name=self.lm.get("actions.app_knob.name", "App Volume Dial"),
                 action_support={
                     Input.Key: ActionInputSupport.UNSUPPORTED,
                     Input.Dial: ActionInputSupport.SUPPORTED,
@@ -334,7 +334,7 @@ class DeckWeaver(PluginBase):
                 plugin_base=self,
                 action_base=AppButtonAction,
                 action_id_suffix="AppButton",
-                action_name=self.lm.get("actions.app_button.name", "App Volume"),
+                action_name=self.lm.get("actions.app_button.name", "App Volume or Mute"),
                 action_support={
                     Input.Key: ActionInputSupport.SUPPORTED,
                     Input.Dial: ActionInputSupport.UNSUPPORTED,
@@ -363,14 +363,14 @@ class DeckWeaver(PluginBase):
                 DefaultDeviceButtonAction,
                 "DefaultDeviceButton",
                 "default_device",
-                "PipeWeaver Default Device",
+                "Set Default Device",
                 Input.Key,
             ),
-            (FilterButtonAction, "FilterButton", "filter", "PipeWeaver Filter", Input.Key),
-            (FilterKnobAction, "FilterKnob", "filter_knob", "PipeWeaver Filter Knob", Input.Dial),
-            (ClipButtonAction, "ClipButton", "clip", "Save Clip", Input.Key),
+            (FilterButtonAction, "FilterButton", "filter", "Gain, Noise or Bleep", Input.Key),
+            (FilterKnobAction, "FilterKnob", "filter_knob", "Gain or Noise Dial", Input.Dial),
+            (ClipButtonAction, "ClipButton", "clip", "Save Audio Clip", Input.Key),
             (SoundButtonAction, "SoundButton", "sound", "Play Sound", Input.Key),
-            (ClipsKnobAction, "ClipsKnob", "clips_knob", "Clips Knob", Input.Dial),
+            (ClipsKnobAction, "ClipsKnob", "clips_knob", "Browse and Play Clips", Input.Dial),
         ):
             support = {
                 Input.Key: ActionInputSupport.UNSUPPORTED,

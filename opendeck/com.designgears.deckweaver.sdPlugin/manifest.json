@@ -16,11 +16,11 @@
   "Actions": [
     {
       "Icon": "icons/knob",
-      "Name": "DeckWeaver Knob",
+      "Name": "Channel Volume Dial",
       "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
       "Controllers": ["Encoder"],
       "SupportedInMultiActions": false,
-      "Tooltip": "Control PipeWeaver volume with a dial",
+      "Tooltip": "Volume, mute and mix of a PipeWeaver channel on a dial",
       "UUID": "com.designgears.deckweaver.knob",
       "PropertyInspectorPath": "propertyInspector/action.html",
       "Encoder": {
@@ -33,47 +33,47 @@
     },
     {
       "Icon": "icons/button",
-      "Name": "DeckWeaver Volume",
+      "Name": "Channel Volume or Mute",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Volume up, down, or mute on press",
+      "Tooltip": "Turn a PipeWeaver channel up or down, or mute it",
       "UUID": "com.designgears.deckweaver.button",
       "PropertyInspectorPath": "propertyInspector/button.html"
     },
     {
       "Icon": "icons/switch",
-      "Name": "DeckWeaver Output Switch",
+      "Name": "Switch Output Device",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Switch hardware output routing",
+      "Tooltip": "Move a PipeWeaver output to another speaker or headset",
       "UUID": "com.designgears.deckweaver.sourceswitch",
       "PropertyInspectorPath": "propertyInspector/sourceSwitch.html"
     },
     {
       "Icon": "icons/switch",
-      "Name": "DeckWeaver Input Switch",
+      "Name": "Switch Input Device",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Switch hardware input routing",
+      "Tooltip": "Move a PipeWeaver input to another microphone",
       "UUID": "com.designgears.deckweaver.physicalsourceswitch",
       "PropertyInspectorPath": "propertyInspector/physicalSourceSwitch.html"
     },
     {
       "Icon": "icons/route",
-      "Name": "DeckWeaver Route Toggle",
+      "Name": "Turn Route On or Off",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Turn the route from a source into a target on or off",
+      "Tooltip": "Send a source to a target, or stop sending it",
       "UUID": "com.designgears.deckweaver.routetoggle",
       "PropertyInspectorPath": "propertyInspector/routeToggle.html"
     },
     {
       "Icon": "icons/default",
-      "Name": "DeckWeaver Default Device",
+      "Name": "Set Default Device",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
@@ -83,21 +83,21 @@
     },
     {
       "Icon": "icons/slider",
-      "Name": "DeckWeaver Slider",
+      "Name": "Channel Volume Slider",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Control a virtual slider half",
+      "Tooltip": "A volume slider for a PipeWeaver channel across two keys",
       "UUID": "com.designgears.deckweaver.slider",
       "PropertyInspectorPath": "propertyInspector/slider.html"
     },
     {
       "Icon": "icons/filter",
-      "Name": "DeckWeaver Filter Knob",
+      "Name": "Gain or Noise Dial",
       "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
       "Controllers": ["Encoder"],
       "SupportedInMultiActions": false,
-      "Tooltip": "Control a device's gain or noise removal with a dial",
+      "Tooltip": "Change a device's gain or noise removal with a dial",
       "UUID": "com.designgears.deckweaver.filterknob",
       "PropertyInspectorPath": "propertyInspector/filterKnob.html",
       "Encoder": {
@@ -110,7 +110,7 @@
     },
     {
       "Icon": "icons/filter",
-      "Name": "DeckWeaver Filter",
+      "Name": "Gain, Noise or Bleep",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
@@ -120,11 +120,11 @@
     },
     {
       "Icon": "icons/knob",
-      "Name": "App Volume Knob",
+      "Name": "App Volume Dial",
       "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
       "Controllers": ["Encoder"],
       "SupportedInMultiActions": false,
-      "Tooltip": "Control one application's volume with a dial",
+      "Tooltip": "Volume and mute of one app on a dial",
       "UUID": "com.designgears.deckweaver.appknob",
       "PropertyInspectorPath": "propertyInspector/appKnob.html",
       "Encoder": {
@@ -137,11 +137,11 @@
     },
     {
       "Icon": "icons/button",
-      "Name": "App Volume",
+      "Name": "App Volume or Mute",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Volume up, down, or mute one application on press",
+      "Tooltip": "Turn one app up or down, or mute it",
       "UUID": "com.designgears.deckweaver.appbutton",
       "PropertyInspectorPath": "propertyInspector/appButton.html"
     },
@@ -151,7 +151,7 @@
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
-      "Tooltip": "Control one application's volume as a slider half",
+      "Tooltip": "A volume slider for one app across two keys",
       "UUID": "com.designgears.deckweaver.appslider",
       "PropertyInspectorPath": "propertyInspector/appSlider.html"
     },
@@ -167,7 +167,7 @@
     },
     {
       "Icon": "icons/clip",
-      "Name": "Save Clip",
+      "Name": "Save Audio Clip",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
       "SupportedInMultiActions": true,
@@ -187,7 +187,7 @@
     },
     {
       "Icon": "icons/clips",
-      "Name": "Clips Knob",
+      "Name": "Browse and Play Clips",
       "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
       "Controllers": ["Encoder"],
       "SupportedInMultiActions": false,
