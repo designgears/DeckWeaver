@@ -1,12 +1,17 @@
 use enum_map::EnumMap;
 use pipeweaver_ipc::commands::PhysicalDevice as PipeweaverPhysicalDevice;
 use pipeweaver_profile::{
-    Devices, PhysicalDeviceDescriptor, PhysicalSourceDevice, PhysicalTargetDevice, Profile,
+    Devices, Filter, PhysicalDeviceDescriptor, PhysicalSourceDevice, PhysicalTargetDevice, Profile,
     VirtualSourceDevice, VirtualTargetDevice,
 };
 use pipeweaver_shared::{DeviceType as PipeweaverDeviceType, Mix, MuteTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use ulid::Ulid;
+
+/// Starts the id a default device key stores for a hardware device. PipeWeaver gives hardware a new
+/// id every time it appears, so the rest is the name, which stays the same.
+pub const HARDWARE_DEVICE_PREFIX: &str = "hw:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceType {
@@ -54,6 +59,29 @@ pub struct Device {
 }
 
 impl Device {
+    /// A device with only a name, for what PipeWeaver has no channel for.
+    pub fn plain(id: impl Into<String>, name: String, device_type: DeviceType) -> Self {
+        Self {
+            id: id.into(),
+            name,
+            device_type,
+            is_physical: false,
+            volume: 0,
+            is_muted: false,
+            color: None,
+            source_mix_a_volume: None,
+            source_mix_b_volume: None,
+            source_mix_a_muted: None,
+            source_mix_b_muted: None,
+            source_mute_a_all: None,
+            source_mute_b_all: None,
+            source_mute_a_target_count: None,
+            source_mute_b_target_count: None,
+            source_volumes_linked: None,
+            target_mix_b: None,
+        }
+    }
+
     pub fn source_volume_for_mix(&self, mix_b: bool) -> Option<u8> {
         if mix_b {
             self.source_mix_b_volume
@@ -116,6 +144,78 @@ pub struct HardwareDevice {
 pub struct Audio {
     pub profile: Profile,
     pub devices: EnumMap<PipeweaverDeviceType, Vec<PipeweaverPhysicalDevice>>,
+    /// The system's default input (`Source`) and output (`Target`).
+    #[serde(default)]
+    pub defaults_id: EnumMap<PipeweaverDeviceType, Option<Ulid>>,
+    /// The apps PipeWeaver knows, by process and then by name.
+    #[serde(default)]
+    pub applications: EnumMap<PipeweaverDeviceType, Applications>,
+    /// Every filter's state and parameters. Missing in versions without filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_config: Option<HashMap<Ulid, FilterConfig>>,
+}
+
+type Applications = HashMap<String, HashMap<String, Vec<Application>>>;
+
+/// One audio stream of an app.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Application {
+    pub node_id: u32,
+}
+
+/// What a filter reports. Loosely typed, so a state or value kind added later doesn't keep the
+/// whole status from loading.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterConfig {
+    pub state: serde_json::Value,
+    pub parameters: Vec<FilterParameter>,
+}
+
+impl FilterConfig {
+    /// Not for a filter that is still starting, or in a state this version doesn't know.
+    pub fn failed(&self) -> bool {
+        match &self.state {
+            serde_json::Value::String(state) => state == "NotFound" || state == "NotCompatible",
+            serde_json::Value::Object(state) => {
+                state.contains_key("Error") || state.contains_key("FeatureMissing")
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterParameter {
+    pub id: u32,
+    pub symbol: String,
+    /// Tagged with its type: `{"Float32": 3.0}`.
+    pub value: serde_json::Value,
+}
+
+impl FilterParameter {
+    pub fn value(&self) -> Option<&serde_json::Value> {
+        self.value.as_object()?.values().next()
+    }
+}
+
+/// A device that can be the system's default output or input.
+#[derive(Debug, Clone)]
+pub struct DefaultDevice {
+    /// What PipeWeaver calls it right now.
+    pub id: Ulid,
+    pub device: Device,
+    pub is_default: bool,
+}
+
+/// The audio streams of an app, sorted by who has to move them to a channel.
+#[derive(Debug, Default, PartialEq)]
+pub struct AppRoute {
+    /// Process and name of what PipeWeaver lists. It moves these, and remembers the channel.
+    pub apps: Vec<(String, String)>,
+    /// Positions of the streams it doesn't list.
+    pub unlisted: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -179,6 +279,87 @@ impl Status {
             .routes
             .get(&source)
             .is_some_and(|targets| targets.contains(&target))
+    }
+
+    /// The device a default device key names: a hardware device by its name, else a PipeWeaver
+    /// channel (for the output) or mix (for the input).
+    pub fn default_device(&self, device_id: &str, is_input: bool) -> Option<DefaultDevice> {
+        let (hardware, channel) = if is_input {
+            (PipeweaverDeviceType::Source, DeviceType::Target)
+        } else {
+            (PipeweaverDeviceType::Target, DeviceType::Source)
+        };
+        let (id, device) = match device_id.strip_prefix(HARDWARE_DEVICE_PREFIX) {
+            Some(name) => {
+                let devices = &self.audio.devices[hardware];
+                let named = |device: &&PipeweaverPhysicalDevice| device.name.as_deref() == Some(name);
+                let described =
+                    |device: &&PipeweaverPhysicalDevice| device.description.as_deref() == Some(name);
+                let found = devices
+                    .iter()
+                    .find(named)
+                    .or_else(|| devices.iter().find(described))?;
+                let label = found.description.clone().or_else(|| found.name.clone());
+                let device_type = if is_input {
+                    DeviceType::Source
+                } else {
+                    DeviceType::Target
+                };
+                let device = Device::plain(device_id, label.unwrap_or_default(), device_type);
+                (found.id, device)
+            }
+            None => (
+                device_id.parse().ok()?,
+                self.get_device(device_id, Some(channel))?,
+            ),
+        };
+        Some(DefaultDevice {
+            id,
+            device,
+            is_default: self.audio.defaults_id[hardware] == Some(id),
+        })
+    }
+
+    /// Who moves an app's streams, given the PipeWire node of each. Matching the node is exact,
+    /// where names are not: PipeWeaver and the sound server can report different ones.
+    pub fn app_route(&self, nodes: &[Option<u32>]) -> AppRoute {
+        let mut route = AppRoute::default();
+        for (index, node) in nodes.iter().enumerate() {
+            let listed = self.audio.applications[PipeweaverDeviceType::Source]
+                .iter()
+                .flat_map(|(process, names)| names.iter().map(move |entry| (process, entry)))
+                .find(|(_, (_, streams))| streams.iter().any(|s| Some(s.node_id) == *node));
+            match listed {
+                Some((process, (name, _))) => {
+                    let app = (process.clone(), name.clone());
+                    if !route.apps.contains(&app) {
+                        route.apps.push(app);
+                    }
+                }
+                None => route.unlisted.push(index),
+            }
+        }
+        route
+    }
+
+    /// The filters on a source or target, in the order the sound goes through them.
+    pub(crate) fn device_filters(&self, device_id: &str) -> Option<&[Filter]> {
+        let id: Ulid = device_id.parse().ok()?;
+        let Devices {
+            sources, targets, ..
+        } = self.devices_tree();
+        macro_rules! filters {
+            ($devices:expr) => {
+                $devices
+                    .iter()
+                    .find(|device| device.description.id == id)
+                    .map(|device| device.filters.as_slice())
+            };
+        }
+        filters!(sources.virtual_devices)
+            .or_else(|| filters!(sources.physical_devices))
+            .or_else(|| filters!(targets.virtual_devices))
+            .or_else(|| filters!(targets.physical_devices))
     }
 
     pub fn get_output_hardware_devices(&self) -> Vec<HardwareDevice> {
@@ -667,6 +848,56 @@ mod tests {
             status.resolve_hardware_node(Some("Speakers"), Some(50), true),
             None
         );
+    }
+
+    fn hardware(id: &str, name: Option<&str>, description: &str) -> PipeweaverPhysicalDevice {
+        PipeweaverPhysicalDevice {
+            id: id.parse().unwrap(),
+            name: name.map(str::to_string),
+            description: Some(description.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// Hardware gets a new id every time it appears, so a key names it, and finds the new id.
+    #[test]
+    fn default_devices_are_found_by_name_and_compared_by_id() {
+        let mut status = Status::default();
+        status.audio.devices[PipeweaverDeviceType::Target] = vec![
+            hardware(PHONES, Some("alsa_output.usb"), "Headset"),
+            hardware(SPEAKERS, None, "Speakers"),
+        ];
+        status.audio.defaults_id[PipeweaverDeviceType::Target] = Some(PHONES.parse().unwrap());
+
+        let found = status.default_device("hw:alsa_output.usb", false).unwrap();
+        assert_eq!(found.id.to_string(), PHONES);
+        assert_eq!(found.device.name, "Headset");
+        assert!(found.is_default);
+        let found = status.default_device("hw:Speakers", false).unwrap();
+        assert_eq!(found.id.to_string(), SPEAKERS);
+        assert!(!found.is_default);
+
+        assert!(status.default_device("hw:alsa_output.usb", true).is_none());
+        assert!(status.default_device("hw:gone", false).is_none());
+    }
+
+    #[test]
+    fn an_app_is_matched_by_its_streams() {
+        let mut status = Status::default();
+        status.audio.applications = serde_json::from_value(json!({
+            "Source": { "vesktop (deleted)": { "Chromium": [
+                { "node_id": 320, "name": "Chromium" }, { "node_id": 321, "name": "Chromium" }
+            ] } },
+            "Target": { "vesktop": { "Chromium input": [{ "node_id": 400 }] } }
+        }))
+        .unwrap();
+        let vesktop = ("vesktop (deleted)".to_string(), "Chromium".to_string());
+
+        let route = status.app_route(&[Some(320), Some(321)]);
+        assert_eq!((route.apps, route.unlisted), (vec![vesktop.clone()], vec![]));
+        // A recording stream is not something to send to a channel.
+        let route = status.app_route(&[Some(400), Some(320), None]);
+        assert_eq!((route.apps, route.unlisted), (vec![vesktop], vec![0, 2]));
     }
 
     #[test]

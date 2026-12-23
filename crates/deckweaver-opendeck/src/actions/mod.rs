@@ -7,17 +7,23 @@
 
 mod app;
 mod button;
+mod default_device;
+mod filter;
 mod knob;
 mod physical_source_switch;
 mod route_toggle;
+mod send_app;
 mod slider;
 mod source_switch;
 
 pub use app::{AppButtonAction, AppKnobAction, AppSliderAction};
 pub use button::ButtonAction;
+pub use default_device::DefaultDeviceAction;
+pub use filter::{FilterAction, FilterKnobAction};
 pub use knob::KnobAction;
 pub use physical_source_switch::PhysicalSourceSwitchAction;
 pub use route_toggle::RouteToggleAction;
+pub use send_app::SendAppAction;
 pub use slider::SliderAction;
 pub use source_switch::SourceSwitchAction;
 
@@ -32,6 +38,7 @@ pub enum Inspector {
     Devices,
     /// Applications playing audio.
     Apps,
+    AppsAndDevices,
 }
 
 /// The parts of an action that differ between actions. Gestures default to doing nothing.
@@ -46,6 +53,9 @@ pub trait DeckAction: Send + Sync + 'static {
     /// The settings handed to the renderer, with `volume_step` resolved to what this action
     /// actually does with it.
     fn render_settings(settings: &ActionSettings) -> ActionSettings;
+
+    /// The action left the deck, perhaps while its key was held.
+    fn gone(&self, _instance: &Instance) {}
 
     async fn key_down(
         &self,
@@ -117,6 +127,7 @@ impl<A: DeckAction> Action for Deck<A> {
         // A key removed mid-hold never gets its key_up. A no-op for actions that never repeat.
         crate::key_repeat::stop(&instance.instance_id.to_string());
         crate::knob_touch::forget(&instance.instance_id.to_string());
+        self.0.gone(instance);
         shared::unregister_instance(instance);
         Ok(())
     }
@@ -138,6 +149,10 @@ impl<A: DeckAction> Action for Deck<A> {
         match A::INSPECTOR {
             Inspector::Devices => shared::send_devices(instance).await,
             Inspector::Apps => shared::send_apps(instance).await,
+            Inspector::AppsAndDevices => {
+                shared::send_devices(instance).await?;
+                shared::send_apps(instance).await
+            }
         }
     }
 

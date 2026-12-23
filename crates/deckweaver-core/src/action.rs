@@ -1,4 +1,5 @@
 use crate::devices::{Device, DeviceType};
+use crate::filters::{FilterKind, FilterView};
 use crate::meter::{Meter, segments_lit};
 use parking_lot::RwLock;
 use std::collections::hash_map::DefaultHasher;
@@ -13,8 +14,23 @@ pub enum ActionType {
     Button,
 }
 
+/// What an action is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Volume and mute, and on a key also the route toggle and the hardware switches.
+    #[default]
+    Volume,
+    /// Key: moves the app in `device_id` to the channel in `route_target_id`.
+    SendApp,
+    /// Key: makes `device_id` the system's default output or input.
+    DefaultDevice { is_input: bool },
+    /// A PipeWeaver filter on `device_id`.
+    Filter(FilterKind),
+}
+
 #[derive(Debug, Clone)]
 pub struct ActionConfig {
+    pub role: Role,
     pub action_id: String,
     pub action_type: ActionType,
     pub device_id: Option<String>,
@@ -47,16 +63,22 @@ pub struct ActionConfig {
     /// per-frame config clone carries them, and so the render caches key off them.
     pub routed_to: Option<String>,
     pub app_icon_path: Option<String>,
-    /// Route toggle only: the target whose route from `device_id` (a source) the key flips. The
-    /// key renders as a toggle that reads muted while the route is off.
+    /// Route toggle: the target whose route from `device_id` (a source) the key flips. The key
+    /// renders as a toggle that reads muted while the route is off. For [`Role::SendApp`], the
+    /// channel the app goes to.
     pub route_target_id: Option<String>,
-    /// Name of that target, populated by the render loop.
-    pub route_target_name: Option<String>,
+    /// Populated by the render loop: a second line under the name, such as the route's target.
+    pub subtitle: Option<String>,
+    /// Populated by the render loop: how the filter of [`Role::Filter`] is set.
+    pub filter: Option<FilterView>,
+    /// Populated by the render loop: why the action can't work, though its device is there.
+    pub problem: Option<&'static str>,
 }
 
 impl ActionConfig {
     pub fn new(action_id: String, action_type: ActionType, width: u32, height: u32) -> Self {
         Self {
+            role: Role::default(),
             action_id,
             action_type,
             device_id: None,
@@ -82,7 +104,9 @@ impl ActionConfig {
             routed_to: None,
             app_icon_path: None,
             route_target_id: None,
-            route_target_name: None,
+            subtitle: None,
+            filter: None,
+            problem: None,
         }
     }
 }
@@ -108,6 +132,7 @@ impl ActionConfig {
         self.mute_profile_index.hash(hasher);
         self.mute_profile_data.hash(hasher);
         self.show_volume.hash(hasher);
+        self.filter.hash(hasher);
     }
 }
 
@@ -285,7 +310,10 @@ impl ActionState {
         self.config.is_top.hash(&mut hasher);
         self.config.button_overlay.hash(&mut hasher);
         self.config.show_name.hash(&mut hasher);
-        self.config.route_target_name.hash(&mut hasher);
+        self.config.role.hash(&mut hasher);
+        self.config.subtitle.hash(&mut hasher);
+        self.config.filter.hash(&mut hasher);
+        self.config.problem.hash(&mut hasher);
         if self.config.action_type == ActionType::Knob {
             self.config.hash_knob_settings(&mut hasher);
         }

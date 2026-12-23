@@ -6,6 +6,7 @@ use resvg::usvg;
 use tiny_skia::{Pixmap, Transform};
 
 use super::common::Rgba;
+use crate::filters::FilterKind;
 
 /// Side of the box the paths are drawn in.
 const VIEW_BOX: f32 = 24.0;
@@ -25,6 +26,14 @@ pub enum Glyph {
     Unplugged,
     Idle,
     Pick,
+    Send,
+    Output,
+    Input,
+    GainUp,
+    GainDown,
+    Gain,
+    Noise,
+    Bleep,
 }
 
 const SPEAKER_BODY: &str = r##"<path fill="#C" d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/>"##;
@@ -67,6 +76,40 @@ impl Glyph {
                 false,
                 r#"<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/>"#,
             ),
+            Self::Send => (
+                false,
+                r#"<path d="m10 17 5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>"#,
+            ),
+            Self::Output => (
+                false,
+                r#"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"#,
+            ),
+            Self::Input => (
+                false,
+                r#"<path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"#,
+            ),
+            Self::GainUp => (false, r#"<path d="m17 11-5-5-5 5M17 18l-5-5-5 5"/>"#),
+            Self::GainDown => (false, r#"<path d="m7 6 5 5 5-5M7 13l5 5 5-5"/>"#),
+            Self::Gain => (
+                false,
+                r#"<path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0"/>"#,
+            ),
+            Self::Noise => (
+                false,
+                r#"<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>"#,
+            ),
+            Self::Bleep => (
+                false,
+                r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2zM14.5 8.5l-5 5M9.5 8.5l5 5"/>"#,
+            ),
+        }
+    }
+
+    pub fn of_filter(kind: FilterKind) -> Self {
+        match kind {
+            FilterKind::Gain => Self::Gain,
+            FilterKind::Noise => Self::Noise,
+            FilterKind::Bleep => Self::Bleep,
         }
     }
 
@@ -113,6 +156,14 @@ mod tests {
             Unplugged,
             Idle,
             Pick,
+            Send,
+            Output,
+            Input,
+            GainUp,
+            GainDown,
+            Gain,
+            Noise,
+            Bleep,
         ] {
             let mut pixmap = Pixmap::new(48, 48).unwrap();
             glyph.draw(&mut pixmap, (24.0, 24.0), 48.0, Rgba::rgb(255, 255, 255));

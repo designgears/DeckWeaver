@@ -5,6 +5,7 @@ use super::glyphs::Glyph;
 use super::text::{Align, TextStyle, Weight};
 use super::theme;
 use crate::action::CachedIcon;
+use crate::filters::FilterKind;
 use tiny_skia::Pixmap;
 
 /// Box a key's icon is fitted into, as a fraction of the key.
@@ -22,6 +23,16 @@ pub enum KeyKind {
     Route,
     /// Moves a PipeWeaver device to other hardware.
     Switch,
+    /// Moves an app to a channel. Reads "muted" until it plays there.
+    SendApp,
+    /// Makes a device the system's default. Reads "muted" while it isn't.
+    DefaultDevice {
+        is_input: bool,
+    },
+    GainUp,
+    GainDown,
+    /// Switches the filter on and off, or for a bleep, on while held.
+    Filter,
 }
 
 pub struct ButtonRenderer {
@@ -52,6 +63,25 @@ impl ButtonRenderer {
                 KeyKind::Route => self.draw_pill(pixmap, "On", params.accent_color()),
                 KeyKind::Switch if params.muted => self.draw_pill(pixmap, "Muted", theme::MUTE),
                 KeyKind::Switch => {}
+                KeyKind::SendApp if params.muted => self.draw_pill(pixmap, "Send", theme::TRACK),
+                KeyKind::SendApp => self.draw_pill(pixmap, "Playing", params.accent_color()),
+                KeyKind::DefaultDevice { is_input } if params.muted => {
+                    let label = if is_input { "Input" } else { "Output" };
+                    self.draw_pill(pixmap, label, theme::TRACK)
+                }
+                KeyKind::DefaultDevice { .. } => {
+                    self.draw_pill(pixmap, "Default", params.accent_color())
+                }
+                KeyKind::GainUp | KeyKind::GainDown => self.draw_level(pixmap, params),
+                KeyKind::Filter => {
+                    let bleep = params.filter_kind() == Some(FilterKind::Bleep);
+                    match (bleep, params.is_off()) {
+                        (true, true) => self.draw_pill(pixmap, "Hold", theme::TRACK),
+                        (true, false) => self.draw_pill(pixmap, "Bleep", theme::MUTE),
+                        (false, true) => self.draw_pill(pixmap, "Off", theme::TRACK),
+                        (false, false) => self.draw_pill(pixmap, "On", params.accent_color()),
+                    }
+                }
             }
         })?;
         Some(pixmap_to_rgba(pixmap))
@@ -77,11 +107,10 @@ impl ButtonRenderer {
                 self.scaled(size * 0.76),
             );
         };
-        match params.route_target.as_deref() {
-            // A route has two ends.
-            Some(target) => {
+        match params.subtitle.as_deref() {
+            Some(subtitle) => {
                 line(&params.name, 16.0, 18.0, theme::TEXT_PRIMARY);
-                line(target, 38.0, 16.0, theme::TEXT_SECONDARY);
+                line(subtitle, 38.0, 16.0, theme::TEXT_SECONDARY);
             }
             None => line(&params.name, 19.0, 20.0, theme::TEXT_PRIMARY),
         }
@@ -94,10 +123,14 @@ impl ButtonRenderer {
         params: &RenderParams,
         icon: Option<&CachedIcon>,
     ) {
-        let cy = match kind {
-            KeyKind::Route => 76.0,
-            KeyKind::Switch if !params.muted => 78.0,
-            _ => 62.0,
+        // Lower and a little smaller under a second line of text.
+        let (cy, size) = match kind {
+            KeyKind::Route => (76.0, 56.0),
+            KeyKind::SendApp | KeyKind::Filter => (76.0, 46.0),
+            KeyKind::GainUp | KeyKind::GainDown => (72.0, 46.0),
+            KeyKind::Switch if !params.muted => (78.0, 56.0),
+            KeyKind::DefaultDevice { .. } => (66.0, 52.0),
+            _ => (62.0, 56.0),
         };
         let center = (self.size as f32 * 0.5, self.scaled(cy));
         let accent = params.accent_color();
@@ -111,19 +144,48 @@ impl ButtonRenderer {
                 KeyKind::Route if params.muted => (Glyph::RouteOff, theme::TEXT_SECONDARY),
                 KeyKind::Route => (Glyph::Route, accent),
                 KeyKind::Switch => (Glyph::Switch, accent),
+                KeyKind::SendApp | KeyKind::DefaultDevice { .. } => {
+                    let glyph = match kind {
+                        KeyKind::SendApp => Glyph::Send,
+                        KeyKind::DefaultDevice { is_input: true } => Glyph::Input,
+                        _ => Glyph::Output,
+                    };
+                    let there = !params.muted;
+                    (glyph, if there { accent } else { theme::TEXT_SECONDARY })
+                }
+                KeyKind::GainUp => (Glyph::GainUp, theme::TEXT_PRIMARY),
+                KeyKind::GainDown => (Glyph::GainDown, theme::TEXT_PRIMARY),
+                KeyKind::Filter => {
+                    let filter = params.filter_kind().unwrap_or(FilterKind::Gain);
+                    let color = match filter {
+                        _ if params.is_off() => theme::TEXT_SECONDARY,
+                        FilterKind::Bleep => theme::MUTE,
+                        _ => accent,
+                    };
+                    (Glyph::of_filter(filter), color)
+                }
             };
-            glyph.draw(pixmap, center, self.scaled(56.0), color);
+            glyph.draw(pixmap, center, self.scaled(size), color);
             return;
         };
 
-        let dimmed = params.muted && matches!(kind, KeyKind::Mute | KeyKind::Route);
+        let dimmed = match kind {
+            KeyKind::Mute | KeyKind::Route | KeyKind::DefaultDevice { .. } => params.muted,
+            KeyKind::Filter => params.is_off() && params.filter_kind() != Some(FilterKind::Bleep),
+            _ => false,
+        };
         draw_image(pixmap, &icon.rgba8, center, if dimmed { 0.4 } else { 1.0 });
         let (glyph, fill) = match kind {
             KeyKind::VolumeUp => (Glyph::Plus, accent),
             KeyKind::VolumeDown => (Glyph::Minus, accent),
             KeyKind::Mute if params.muted => (Glyph::SpeakerMuted, theme::MUTE),
             KeyKind::Mute => (Glyph::Speaker, theme::CONTROL_BG),
-            KeyKind::Route | KeyKind::Switch => return,
+            KeyKind::SendApp => (Glyph::Send, accent),
+            KeyKind::GainUp => (Glyph::GainUp, accent),
+            KeyKind::GainDown => (Glyph::GainDown, accent),
+            KeyKind::Route | KeyKind::Switch | KeyKind::DefaultDevice { .. } | KeyKind::Filter => {
+                return;
+            }
         };
         // On the icon's lower right corner.
         let radius = self.scaled(15.0);
@@ -133,13 +195,14 @@ impl ButtonRenderer {
         glyph.draw(pixmap, (x, y), radius * 1.25, fill.content_color());
     }
 
-    /// The current volume, as a number and a bar.
+    /// The current volume or gain, as a number and a bar.
     fn draw_level(&self, pixmap: &mut Pixmap, params: &RenderParams) {
         let center = self.size as f32 * 0.5;
-        let (text, color) = if params.muted {
-            ("Muted".to_string(), theme::MUTE_TEXT)
-        } else {
-            (format!("{}%", params.volume), theme::TEXT_PRIMARY)
+        let (text, color) = match params.filter {
+            Some(filter) if filter.enabled => (filter.amount_text(), theme::TEXT_PRIMARY),
+            Some(_) => ("Off".to_string(), theme::TEXT_SECONDARY),
+            None if params.muted => ("Muted".to_string(), theme::MUTE_TEXT),
+            None => (format!("{}%", params.volume), theme::TEXT_PRIMARY),
         };
         TextStyle::new(self.scaled(20.0), Weight::Bold, color, Align::Center).draw(
             pixmap,
@@ -156,7 +219,7 @@ impl ButtonRenderer {
             height,
             height * 0.5,
         );
-        draw_volume_bar(pixmap, track, params.volume, params.fill_color());
+        draw_amount_bar(pixmap, track, params);
     }
 
     fn draw_pill(&self, pixmap: &mut Pixmap, label: &str, fill: Rgba) {

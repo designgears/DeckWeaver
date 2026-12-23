@@ -6,6 +6,7 @@ use super::glyphs::Glyph;
 use super::text::{Align, TextStyle, Weight};
 use super::theme;
 use crate::action::CachedIcon;
+use crate::filters::FilterView;
 use tiny_skia::Pixmap;
 
 const PAD: f32 = 10.0;
@@ -62,9 +63,13 @@ impl KnobRenderer {
                 (BAR_ONLY_Y, BAR_ONLY_H)
             };
             let track = Rect::new(PAD, y, width, h, h * 0.5);
-            draw_volume_bar(pixmap, track, params.volume, params.fill_color());
-            self.draw_mute_state(pixmap, params);
-            self.draw_routing(pixmap, params);
+            draw_amount_bar(pixmap, track, params);
+            if let Some(filter) = params.filter {
+                self.draw_filter_state(pixmap, params, filter);
+            } else {
+                self.draw_mute_state(pixmap, params);
+                self.draw_routing(pixmap, params);
+            }
         })
     }
 
@@ -86,14 +91,14 @@ impl KnobRenderer {
     fn draw_header(&self, pixmap: &mut Pixmap, params: &RenderParams, icon: Option<&CachedIcon>) {
         let mut left = PAD;
         let mut right = self.width as f32 - PAD;
-        let text_color = if params.muted {
+        let text_color = if params.is_off() {
             theme::TEXT_SECONDARY
         } else {
             theme::TEXT_PRIMARY
         };
 
         if let Some(icon) = icon {
-            let opacity = if params.muted { 0.55 } else { 1.0 };
+            let opacity = if params.is_off() { 0.55 } else { 1.0 };
             let center = (left + ICON_SIZE * 0.5, HEADER_CY);
             draw_image(pixmap, &icon.rgba8, center, opacity);
             left += ICON_SIZE + ICON_GAP;
@@ -107,11 +112,15 @@ impl KnobRenderer {
                 Align::Right,
             );
             let number = TextStyle::new(VOLUME_SIZE, Weight::Bold, text_color, Align::Right);
-            let digits = params.volume.to_string();
+            let amount = params.filter.map(|filter| filter.amount_text());
+            let (digits, unit) = match amount.as_deref().and_then(|text| text.split_once(' ')) {
+                Some((digits, unit)) => (digits.to_string(), unit),
+                None => (params.volume.to_string(), "%"),
+            };
             // Both stand on the number's baseline.
             let percent_cy = HEADER_CY + (VOLUME_SIZE - PERCENT_SIZE) * 0.36;
-            percent.draw(pixmap, "%", right, percent_cy);
-            right -= percent.width("%") + 1.0;
+            percent.draw(pixmap, unit, right, percent_cy);
+            right -= percent.width(unit) + 1.0;
             number.draw(pixmap, &digits, right, HEADER_CY);
             right -= number.width(&digits) + ICON_GAP;
         }
@@ -133,21 +142,40 @@ impl KnobRenderer {
         } else {
             "Mute".to_string()
         };
-        let (glyph, color) = if params.muted {
-            (Glyph::SpeakerMuted, theme::TEXT_PRIMARY)
+        let (glyph, color, fill) = if params.muted {
+            (Glyph::SpeakerMuted, theme::TEXT_PRIMARY, theme::MUTE)
         } else {
-            (Glyph::Speaker, theme::TEXT_SECONDARY)
+            (Glyph::Speaker, theme::TEXT_SECONDARY, theme::CONTROL_BG)
         };
+        self.draw_pill(pixmap, &label, glyph, color, fill);
+    }
+
+    /// Bottom row of a filter: which one it is, and whether it is on.
+    fn draw_filter_state(&self, pixmap: &mut Pixmap, params: &RenderParams, filter: FilterView) {
+        let (state, color, fill) = if filter.enabled {
+            let fill = params.accent_color();
+            ("On", fill.content_color(), fill)
+        } else {
+            ("Off", theme::TEXT_SECONDARY, theme::CONTROL_BG)
+        };
+        let glyph = Glyph::of_filter(filter.kind);
+        self.draw_pill(pixmap, filter.kind.label(), glyph, color, fill);
+        TextStyle::new(
+            STATUS_SIZE,
+            Weight::SemiBold,
+            theme::TEXT_SECONDARY,
+            Align::Right,
+        )
+        .draw(pixmap, state, self.width as f32 - PAD, STATUS_CY);
+    }
+
+    /// A label with a symbol, bottom left.
+    fn draw_pill(&self, pixmap: &mut Pixmap, label: &str, glyph: Glyph, color: Rgba, fill: Rgba) {
         let style = TextStyle::new(STATUS_SIZE, Weight::SemiBold, color, Align::Left);
         let glyph_size = 14.0;
         let inset = 7.0;
         let gap = 5.0;
-        let fill = if params.muted {
-            theme::MUTE
-        } else {
-            theme::CONTROL_BG
-        };
-        let width = inset * 2.0 + glyph_size + gap + style.width(&label);
+        let width = inset * 2.0 + glyph_size + gap + style.width(label);
         Rect::new(
             PAD,
             STATUS_CY - STATUS_H * 0.5,
@@ -158,7 +186,7 @@ impl KnobRenderer {
         .fill(pixmap, fill);
         let x = PAD + inset;
         glyph.draw(pixmap, (x + glyph_size * 0.5, STATUS_CY), glyph_size, color);
-        style.draw(pixmap, &label, x + glyph_size + gap, STATUS_CY);
+        style.draw(pixmap, label, x + glyph_size + gap, STATUS_CY);
     }
 
     /// Bottom right: the A/B mix switch and whether the two are linked, or for an app the channel

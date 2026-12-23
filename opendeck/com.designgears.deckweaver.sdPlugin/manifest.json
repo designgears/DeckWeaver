@@ -72,6 +72,16 @@
       "PropertyInspectorPath": "propertyInspector/routeToggle.html"
     },
     {
+      "Icon": "icons/default",
+      "Name": "DeckWeaver Default Device",
+      "States": [{ "Image": "actionDefaultImage" }],
+      "Controllers": ["Keypad"],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Make a device the system's default output or input",
+      "UUID": "com.designgears.deckweaver.defaultdevice",
+      "PropertyInspectorPath": "propertyInspector/defaultDevice.html"
+    },
+    {
       "Icon": "icons/slider",
       "Name": "DeckWeaver Slider",
       "States": [{ "Image": "actionDefaultImage" }],
@@ -80,6 +90,33 @@
       "Tooltip": "Control a virtual slider half",
       "UUID": "com.designgears.deckweaver.slider",
       "PropertyInspectorPath": "propertyInspector/slider.html"
+    },
+    {
+      "Icon": "icons/filter",
+      "Name": "DeckWeaver Filter Knob",
+      "States": [{ "Image": "actionDefaultImage", "ShowTitle": false }],
+      "Controllers": ["Encoder"],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Control a device's gain or noise removal with a dial",
+      "UUID": "com.designgears.deckweaver.filterknob",
+      "PropertyInspectorPath": "propertyInspector/filterKnob.html",
+      "Encoder": {
+        "layout": "layouts/deckweaver.json",
+        "TriggerDescription": {
+          "Rotate": "Change Amount",
+          "Push": "On or Off"
+        }
+      }
+    },
+    {
+      "Icon": "icons/filter",
+      "Name": "DeckWeaver Filter",
+      "States": [{ "Image": "actionDefaultImage" }],
+      "Controllers": ["Keypad"],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Change a device's gain, remove its noise, or bleep it",
+      "UUID": "com.designgears.deckweaver.filter",
+      "PropertyInspectorPath": "propertyInspector/filter.html"
     },
     {
       "Icon": "icons/knob",
@@ -117,6 +154,16 @@
       "Tooltip": "Control one application's volume as a slider half",
       "UUID": "com.designgears.deckweaver.appslider",
       "PropertyInspectorPath": "propertyInspector/appSlider.html"
+    },
+    {
+      "Icon": "icons/send",
+      "Name": "Send App to Channel",
+      "States": [{ "Image": "actionDefaultImage" }],
+      "Controllers": ["Keypad"],
+      "SupportedInMultiActions": true,
+      "Tooltip": "Move the app in use to a PipeWeaver channel",
+      "UUID": "com.designgears.deckweaver.sendapp",
+      "PropertyInspectorPath": "propertyInspector/sendApp.html"
     }
   ]
 }

@@ -28,6 +28,7 @@ logging.getLogger("deckweaver").setLevel(logging.DEBUG)
 
 from .deckweaver import (
     FOCUSED_DEVICE_ID,
+    HARDWARE_DEVICE_PREFIX,
     VERSION,
     DeckWeaverCore,
     ActionConfig,
@@ -272,6 +273,34 @@ class DeckWeaver(PluginBase):
             )
         )
 
+        for action_base, suffix, key, name, goes_on in (
+            (SendAppButtonAction, "SendAppButton", "send_app", "Send App to Channel", Input.Key),
+            (
+                DefaultDeviceButtonAction,
+                "DefaultDeviceButton",
+                "default_device",
+                "PipeWeaver Default Device",
+                Input.Key,
+            ),
+            (FilterButtonAction, "FilterButton", "filter", "PipeWeaver Filter", Input.Key),
+            (FilterKnobAction, "FilterKnob", "filter_knob", "PipeWeaver Filter Knob", Input.Dial),
+        ):
+            support = {
+                Input.Key: ActionInputSupport.UNSUPPORTED,
+                Input.Dial: ActionInputSupport.UNSUPPORTED,
+                Input.Touchscreen: ActionInputSupport.SUPPORTED,
+            }
+            support[goes_on] = ActionInputSupport.SUPPORTED
+            self.add_action_holder(
+                ActionHolder(
+                    plugin_base=self,
+                    action_base=action_base,
+                    action_id_suffix=suffix,
+                    action_name=self.lm.get(f"actions.{key}.name", name),
+                    action_support=support,
+                )
+            )
+
     def get_settings_area(self) -> Adw.PreferencesGroup:
         languages = [
             (code, self.lm.get(f"settings.language.name.{code}"))
@@ -324,6 +353,8 @@ class BaseAction(ActionBase):
     DEFAULT_VOLUME_STEP = 5
     COLOR_METER = (0, 0, 0, 255)
     VOLUME_STEP_RANGE = (MIN_VOLUME_STEP, MAX_VOLUME_STEP)
+    # Locale key of the step row, and a subtitle to use instead of that key's.
+    VOLUME_STEP_KEY = "ui.volume_step"
     VOLUME_STEP_SUBTITLE: Optional[str] = None
     SHOW_METERS_ROW = False
     SHOW_HOLD_REPEAT_ROW = False
@@ -604,7 +635,7 @@ class BaseAction(ActionBase):
     def _on_label_update(self, label: str):
         """Called when the device name changes (from polling)"""
         def update():
-            self._set_label(label[:25] if label else "")
+            self._set_label("\n".join(line[:25] for line in (label or "").split("\n")))
         GLib.idle_add(update)
 
     def _set_label(self, text: str):
@@ -805,6 +836,22 @@ class BaseAction(ActionBase):
         row.add_suffix(switch)
         return row
 
+    @staticmethod
+    def _build_choice_row(
+        title: str, subtitle: str, choices: list[tuple[str, str]], active: str, on_changed
+    ) -> Adw.ActionRow:
+        """A row with a drop-down of `(id, text)` choices; `on_changed(id)` when one is picked."""
+        row = Adw.ActionRow()
+        row.set_title(title)
+        row.set_subtitle(subtitle)
+        combo = Gtk.ComboBoxText(valign=Gtk.Align.CENTER)
+        for choice_id, text in choices:
+            combo.append(choice_id, text)
+        combo.set_active_id(active)
+        combo.connect("changed", lambda c: on_changed(c.get_active_id()))
+        row.add_suffix(combo)
+        return row
+
     def get_config_rows(self):
         """Return configuration UI rows - matching original GitHub style"""
         lm = self.plugin_base.lm
@@ -834,8 +881,8 @@ class BaseAction(ActionBase):
                 max_step,
                 1,
                 self._volume_step,
-                lm.get("ui.volume_step.title"),
-                self.VOLUME_STEP_SUBTITLE or lm.get("ui.volume_step.subtitle"),
+                lm.get(f"{self.VOLUME_STEP_KEY}.title"),
+                self.VOLUME_STEP_SUBTITLE or lm.get(f"{self.VOLUME_STEP_KEY}.subtitle"),
                 self._on_volume_step_changed,
             ),
         ]
@@ -1598,25 +1645,19 @@ class SliderAction(BaseAction):
 
     def get_config_rows(self):
         rows = super().get_config_rows()
-
-        orientation_row = Adw.ActionRow()
-        orientation_row.set_title("Orientation")
-        orientation_row.set_subtitle("Slider direction")
-
-        self.orientation_combo = Gtk.ComboBoxText()
-        self.orientation_combo.append("vertical", "Vertical")
-        self.orientation_combo.append("horizontal", "Horizontal")
-        self.orientation_combo.set_active_id(
-            self.get_settings().get("orientation", "vertical")
+        rows.append(
+            self._build_choice_row(
+                "Orientation",
+                "Slider direction",
+                [("vertical", "Vertical"), ("horizontal", "Horizontal")],
+                self.get_settings().get("orientation", "vertical"),
+                self._on_orientation_changed,
+            )
         )
-        self.orientation_combo.connect("changed", self._on_orientation_changed)
-        orientation_row.add_suffix(self.orientation_combo)
-        rows.append(orientation_row)
-
         return rows
 
-    def _on_orientation_changed(self, combo: Gtk.ComboBoxText):
-        self._persist_settings(orientation=combo.get_active_id())
+    def _on_orientation_changed(self, orientation: str):
+        self._persist_settings(orientation=orientation)
         self._update_config()
 
     def event_callback(self, event: Any, data: Any):
@@ -1814,3 +1855,322 @@ class AppSliderAction(AppActionMixin, SliderAction):
         self._volume_key_event(
             event, self._slider_step(), self._core.set_app_volume_relative, None
         )
+
+
+class SendAppButtonAction(AppActionMixin, BaseAction):
+    """Moves an app to a PipeWeaver channel. Until an app is chosen, the one in use."""
+
+    ACTION_TYPE = ActionType.button()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._channel_id: Optional[str] = None
+        self._channel_name: Optional[str] = None
+        self.channel_expander: Optional[Adw.ExpanderRow] = None
+
+    # The app comes from the sound server and the channel from PipeWeaver.
+    def _backend_available(self) -> bool:
+        return self._core.is_pulse_available() and self._core.is_available()
+
+    def _backend_unavailable_title(self) -> str:
+        if self._core.is_pulse_available():
+            return BaseAction._backend_unavailable_title(self)
+        return super()._backend_unavailable_title()
+
+    def _backend_unavailable_subtitle(self) -> str:
+        if self._core.is_pulse_available():
+            return BaseAction._backend_unavailable_subtitle(self)
+        return super()._backend_unavailable_subtitle()
+
+    def _load_settings(self):
+        super()._load_settings()
+        settings = self.get_settings()
+        if not self._device_id:
+            self._device_id = FOCUSED_DEVICE_ID
+            self._device_name = "Focused application"
+        self._channel_id = settings.get("route_target_id")
+        self._channel_name = settings.get("route_target_name")
+
+    def _build_config(self) -> ActionConfig:
+        config = super()._build_config()
+        config.route_target_id = self._channel_id
+        config.use_send_app()
+        return config
+
+    def get_config_rows(self):
+        lm = self.plugin_base.lm
+        self._load_settings()
+        if not self._backend_available():
+            return [self._backend_error_row()]
+
+        self.device_expander, self.device_container = self._build_device_expander(
+            self._device_picker_title(),
+            self._device_name or "No app selected",
+            self._on_device_expander_expanded,
+            self._on_refresh_clicked,
+        )
+        self._populate_device_list()
+
+        self.channel_expander, self.channel_container = self._build_device_expander(
+            lm.get("ui.channel.title", "Channel"),
+            self._channel_name or lm.get("ui.channel.none", "No channel selected"),
+            lambda e, _: e.get_expanded() and self._populate_channels(),
+            lambda _b: self._populate_channels(),
+        )
+        self._populate_channels()
+        return [self.device_expander, self.channel_expander, self._build_icon_row()]
+
+    def _populate_channels(self):
+        self._fill_device_container(
+            self.channel_container,
+            [device for device in self._core.get_sources() if not device.is_physical],
+            lambda device: self._build_device_row(
+                device, self._on_channel_activated, device.id == self._channel_id
+            ),
+            self.plugin_base.lm.get("ui.channel.empty", "No channels found"),
+            "Add a virtual source in PipeWeaver",
+        )
+
+    def _on_channel_activated(self, row: Adw.ActionRow):
+        device = row.device_data
+        self._channel_id = device.id
+        self._channel_name = device.name
+        self._persist_settings(route_target_id=device.id, route_target_name=device.name)
+        if self.channel_expander is not None:
+            self.channel_expander.set_subtitle(device.name)
+        self._populate_channels()
+        self._update_config()
+
+    def event_callback(self, event: Any, data: Any):
+        if event == Input.Key.Events.SHORT_UP and self._device_id and self._channel_id:
+            self._core.send_app_to_channel(self._device_id, self._channel_id)
+
+
+class DefaultDeviceButtonAction(BaseAction):
+    """Makes one device the system's default output or input."""
+
+    ACTION_TYPE = ActionType.button()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._is_input = False
+
+    def _load_settings(self):
+        super()._load_settings()
+        settings = self.get_settings()
+        self._is_input = bool(settings.get("is_input", False))
+        self._device_name = settings.get("device_name")
+
+    def _build_config(self) -> ActionConfig:
+        config = super()._build_config()
+        config.use_default_device(self._is_input)
+        return config
+
+    def _choices(self) -> list[tuple[str, str, str]]:
+        """The devices PipeWeaver can make the default, as (id, name, kind).
+
+        Hardware goes by name, because PipeWeaver gives it a new id every time it appears.
+        """
+        core = self._core
+        devices = core.get_targets() if self._is_input else core.get_sources()
+        hardware = (
+            core.get_input_hardware_devices()
+            if self._is_input
+            else core.get_output_hardware_devices()
+        )
+        return [(d.id, d.name, "PipeWeaver") for d in devices if not d.is_physical] + [
+            (
+                f"{HARDWARE_DEVICE_PREFIX}{d.name or d.description}",
+                d.description or d.name,
+                "Hardware",
+            )
+            for d in hardware
+            if d.name or d.description
+        ]
+
+    def get_config_rows(self):
+        lm = self.plugin_base.lm
+        self._load_settings()
+        if not self._backend_available():
+            return [self._backend_error_row()]
+
+        direction_row = self._build_choice_row(
+            lm.get("ui.default_for.title", "System default"),
+            "",
+            [
+                ("output", lm.get("ui.default_for.output", "Output")),
+                ("input", lm.get("ui.default_for.input", "Input")),
+            ],
+            "input" if self._is_input else "output",
+            self._on_direction_changed,
+        )
+        self.device_expander, self.device_container = self._build_device_expander(
+            self._device_picker_title(),
+            self._device_name or lm.get("ui.default_device.none", "No device selected"),
+            self._on_device_expander_expanded,
+            self._on_refresh_clicked,
+        )
+        self._populate_device_list()
+        return [direction_row, self.device_expander, self._build_icon_row()]
+
+    def _populate_device_list(self, retry_count: int = 0):
+        self._fill_device_container(
+            self.device_container,
+            self._choices(),
+            self._build_default_row,
+            "No devices found",
+            "Check that PipeWeaver is running",
+        )
+
+    def _build_default_row(self, choice: tuple[str, str, str]) -> Adw.ActionRow:
+        device_id, name, kind = choice
+        row = Adw.ActionRow()
+        row.set_title(name)
+        row.set_subtitle(kind)
+        row.set_activatable(True)
+        row.connect("activated", lambda _row: self._select(device_id, name))
+        if device_id == self._device_id:
+            row.add_css_class("selected")
+        return row
+
+    def _select(self, device_id: Optional[str], name: Optional[str]):
+        self._device_id = device_id
+        self._device_name = name
+        self._device_type = None
+        self._persist_settings(
+            device_id=device_id, device_name=name, device_type=None, is_input=self._is_input
+        )
+        if self.device_expander is not None:
+            self.device_expander.set_subtitle(
+                name or self.plugin_base.lm.get("ui.default_device.none", "No device selected")
+            )
+        self._populate_device_list()
+        self._update_config()
+
+    def _on_direction_changed(self, direction: str):
+        self._is_input = direction == "input"
+        self._select(None, None)  # no device is both
+
+    def event_callback(self, event: Any, data: Any):
+        if event == Input.Key.Events.SHORT_UP and self._device_id:
+            self._core.set_default_device(self._device_id, self._is_input)
+
+
+class FilterActionMixin:
+    """Works a PipeWeaver filter of the device instead of its volume."""
+
+    FILTERS = (("gain", "Gain"), ("noise", "Noise"), ("bleep", "Bleep"))
+    VOLUME_STEP_KEY = "ui.filter_step"
+
+    def _load_settings(self):
+        super()._load_settings()
+        self._filter = self.get_settings().get("filter")
+        if self._filter not in dict(self.FILTERS):
+            self._filter = "gain"
+
+    def _build_config(self) -> ActionConfig:
+        config = super()._build_config()
+        config.volume_step = self._filter_step()
+        config.use_filter(self._filter)
+        return config
+
+    def _filter_step(self) -> int:
+        return self._volume_step
+
+    def get_config_rows(self):
+        lm = self.plugin_base.lm
+        rows = super().get_config_rows()
+        if not self._backend_available():
+            return rows
+        rows.insert(
+            1,
+            self._build_choice_row(
+                lm.get("ui.filter.title", "Filter"),
+                "",
+                [(name, lm.get(f"ui.filter.{name}", text)) for name, text in self.FILTERS],
+                self._filter,
+                self._on_filter_changed,
+            ),
+        )
+        if self._core.supports_filters() is False:
+            warning = Adw.ActionRow()
+            warning.set_title(
+                lm.get(
+                    "ui.filter.unsupported",
+                    "Filters need a newer version of PipeWeaver.",
+                )
+            )
+            warning.add_css_class("warning")
+            rows.insert(0, warning)
+        return rows
+
+    def _on_filter_changed(self, name: str):
+        self._filter = name
+        self._persist_settings(filter=name)
+        self._update_config()
+
+
+class FilterButtonAction(FilterActionMixin, BaseAction):
+    """Gain up, down or on and off; noise removal on and off; or a bleep while held."""
+
+    ACTION_TYPE = ActionType.button()
+    DEFAULT_VOLUME_STEP = 3
+    VOLUME_STEP_RANGE = (-12, 12)
+    VOLUME_STEP_SUBTITLE = "Gain only: positive = up, negative = down, zero = on/off"
+    SHOW_HOLD_REPEAT_ROW = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The device being bleeped. Kept apart from the settings, which can change while the key
+        # is held, and the tone has to stop whatever happens.
+        self._bleeping: Optional[str] = None
+
+    def _filter_step(self) -> int:
+        return self._volume_step if self._filter == "gain" else 0
+
+    def _stop_bleep(self):
+        device_id, self._bleeping = self._bleeping, None
+        if device_id:
+            self._core.enable_filter(device_id, False, "bleep")
+
+    def event_callback(self, event: Any, data: Any):
+        if event in (Input.Key.Events.UP, getattr(Input.Key.Events, "HOLD_STOP", None)):
+            self._stop_bleep()
+        if self._filter != "bleep":
+            self._volume_key_event(
+                event,
+                self._filter_step(),
+                self._core.step_filter,
+                self._core.toggle_filter,
+                (self._filter,),
+            )
+        elif event == Input.Key.Events.DOWN and self._device_id:
+            self._bleeping = self._device_id
+            self._core.enable_filter(self._device_id, True, "bleep")
+
+    def on_disable(self):
+        self._stop_bleep()
+        super().on_disable()
+
+
+class FilterKnobAction(FilterActionMixin, BaseAction):
+    """Gain or the strength of noise removal on a dial; press or tap for on and off."""
+
+    # A bleep has nothing to turn.
+    FILTERS = FilterActionMixin.FILTERS[:2]
+    ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
+    DEFAULT_VOLUME_STEP = 1
+    VOLUME_STEP_RANGE = (1, 12)
+    SHOW_METERS_ROW = True
+    SHOW_VOLUME_ROW = True
+
+    def event_callback(self, event: Any, data: Any):
+        if not self._device_id:
+            return
+        if event == Input.Dial.Events.TURN_CW:
+            self._core.step_filter(self._device_id, self._volume_step, self._filter)
+        elif event == Input.Dial.Events.TURN_CCW:
+            self._core.step_filter(self._device_id, -self._volume_step, self._filter)
+        elif event in (Input.Dial.Events.SHORT_UP, Input.Dial.Events.SHORT_TOUCH_PRESS):
+            self._core.toggle_filter(self._device_id, self._filter)

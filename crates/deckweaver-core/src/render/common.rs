@@ -4,6 +4,7 @@
 //! finished frame to the straight alpha both hosts read.
 
 use super::theme;
+use crate::filters::{FilterKind, FilterView};
 use crate::meter::METER_SEGMENTS;
 use image::RgbaImage;
 use tiny_skia::{
@@ -108,8 +109,10 @@ pub struct RenderParams {
     /// Channel this app plays into. When set, the knob's bottom row shows it instead of the
     /// PipeWeaver mix controls, none of which apply to an app stream.
     pub routed_to: Option<String>,
-    /// Route toggle only: name of the target the source is routed into.
-    pub route_target: Option<String>,
+    /// Keys only: a second line under the name, such as the target of a route.
+    pub subtitle: Option<String>,
+    /// The filter this action controls, whose amount then takes the place of the volume.
+    pub filter: Option<FilterView>,
 }
 
 impl RenderParams {
@@ -133,9 +136,18 @@ impl RenderParams {
         }
     }
 
-    /// Fill for bars: the accent, or grey while muted.
+    pub fn filter_kind(&self) -> Option<FilterKind> {
+        self.filter.map(|filter| filter.kind)
+    }
+
+    /// Whether what this controls is off: muted, or a filter that is switched off.
+    pub fn is_off(&self) -> bool {
+        self.filter.map_or(self.muted, |filter| !filter.enabled)
+    }
+
+    /// Fill for bars: the accent, or grey while off.
     pub fn fill_color(&self) -> Rgba {
-        if self.muted {
+        if self.is_off() {
             theme::MUTED_ACCENT
         } else {
             self.accent_color()
@@ -250,9 +262,26 @@ impl Rect {
 /// A volume bar: track, fill and a grip at the current level. Fills left to right, or bottom to
 /// top when it is taller than it is wide.
 pub fn draw_volume_bar(pixmap: &mut Pixmap, track: Rect, volume: u8, color: Rgba) {
+    draw_bar(pixmap, track, volume.min(100) as f32 / 100.0, false, color);
+}
+
+/// The bar of whatever an action controls: its volume, or the amount of its filter. Gain is filled
+/// from the middle, where it is 0 dB.
+pub fn draw_amount_bar(pixmap: &mut Pixmap, track: Rect, params: &RenderParams) {
+    let color = params.fill_color();
+    match params.filter {
+        Some(filter) => {
+            let from_middle = filter.kind == FilterKind::Gain;
+            draw_bar(pixmap, track, filter.position(), from_middle, color);
+        }
+        None => draw_volume_bar(pixmap, track, params.volume, color),
+    }
+}
+
+/// `level` is 0.0 to 1.0.
+fn draw_bar(pixmap: &mut Pixmap, track: Rect, level: f32, from_middle: bool, color: Rgba) {
     track.fill(pixmap, theme::TRACK);
 
-    let level = volume.min(100) as f32 / 100.0;
     let vertical = track.h > track.w;
     let (length, thickness) = if vertical {
         (track.h, track.w)
@@ -262,7 +291,7 @@ pub fn draw_volume_bar(pixmap: &mut Pixmap, track: Rect, volume: u8, color: Rgba
     let grip = (thickness * 0.42).clamp(3.0, 7.0).round();
     // The grip stays inside the track at both ends, and the fill always reaches under it.
     let grip_at = (level * (length - grip)).round();
-    let filled = if volume == 0 { 0.0 } else { grip_at + grip };
+    let filled = if level == 0.0 { 0.0 } else { grip_at + grip };
 
     // Lit from above, across the bar's thickness.
     let (from, to) = if vertical {
@@ -289,7 +318,12 @@ pub fn draw_volume_bar(pixmap: &mut Pixmap, track: Rect, volume: u8, color: Rgba
     .unwrap_or(Shader::SolidColor(color.as_color()));
     // Clipped, so that a fill shorter than the bar is thick follows the track's rounded end.
     let clip = track.clip_mask(pixmap);
-    let fill = if vertical {
+    let fill = if from_middle {
+        let middle = track.w * 0.5;
+        let grip_middle = grip_at + grip * 0.5;
+        let (left, right) = (middle.min(grip_middle), middle.max(grip_middle));
+        Rect::new(track.x + left, track.y, right - left, track.h, 0.0)
+    } else if vertical {
         Rect::new(track.x, track.y + track.h - filled, track.w, filled, 0.0)
     } else {
         Rect::new(track.x, track.y, filled, track.h, 0.0)

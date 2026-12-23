@@ -259,7 +259,7 @@ fn key_states() -> Vec<(KeyKind, RenderParams)> {
         ..base.clone()
     };
     let route = RenderParams {
-        route_target: Some("Headphones".into()),
+        subtitle: Some("Headphones".into()),
         ..base.clone()
     };
     let route_off = RenderParams {
