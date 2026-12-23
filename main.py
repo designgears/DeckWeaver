@@ -328,6 +328,7 @@ class BaseAction(ActionBase):
     SHOW_METERS_ROW = False
     SHOW_HOLD_REPEAT_ROW = False
     SHOW_VOLUME_ROW = False
+    SHOW_ICON_ROW = True
     # The dial's strip has the name in its image; keys leave room for StreamController's label.
     DRAWS_OWN_LABEL = False
     # A stored device id with no stored type is resolved by the core. When the id matches both a
@@ -827,7 +828,7 @@ class BaseAction(ActionBase):
         min_step, max_step = self.VOLUME_STEP_RANGE
         rows = [
             self.device_expander,
-            self._build_icon_row(),
+            *([self._build_icon_row()] if self.SHOW_ICON_ROW else []),
             self._build_spin_row(
                 min_step,
                 max_step,
@@ -1584,6 +1585,7 @@ class SliderAction(BaseAction):
     ACTION_TYPE = ActionType.slider()
     VOLUME_STEP_RANGE = (-20, 20)
     VOLUME_STEP_SUBTITLE = "Positive = top slider, Negative = bottom"
+    SHOW_ICON_ROW = False  # a slider has no room for one
     SHOW_HOLD_REPEAT_ROW = True
     SHOW_METERS_ROW = True
 

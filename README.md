@@ -2,153 +2,298 @@
 
 # DeckWeaver
 
-A Stream Deck plugin for controlling PipeWeaver virtual audio devices. Works with **StreamController** and **OpenDeck**, sharing one Rust core for PipeWeaver IPC and rendering.
+DeckWeaver puts your Linux audio on a Stream Deck. Turn a dial to change the volume of a [PipeWeaver](https://github.com/pipeweaver/pipeweaver) channel or a single app, mute with a press, switch headphones with one key, and watch the levels move while you do it.
 
-## What is PipeWeaver?
+It works in both [OpenDeck](https://github.com/nekename/OpenDeck) and [StreamController](https://github.com/StreamController/StreamController).
 
-PipeWeaver is a virtual audio routing system that allows you to create and manage virtual audio devices. This plugin gives you physical control over those virtual devices directly from your Stream Deck, enabling real-time audio management with visual feedback.
+**[Download the latest release](https://github.com/designgears/DeckWeaver/releases/latest)** · [Install](#install) · [Actions](#actions) · [Settings](#settings) · [Troubleshooting](#troubleshooting) · [Build](#build-from-source)
 
-## Features
+## Actions
 
-### Core Functionality
-- **Volume Control**: Adjust audio levels with precise steps (5-20% per step, configurable)
-- **Mute Toggle**: Quickly mute/unmute audio devices (sources and targets) with visual feedback
-- **Press and Hold**: Volume and slider keys keep stepping while held, at a per-key adjustable speed ("Hold repeat speed", 50–1000 ms between steps)
-- **Route Toggle**: Turn the route from a source into a target on or off with one key (e.g. hear your microphone in your headphones only when you want to)
-- **Device Selection**: Control any available PipeWeaver virtual device (source or target)
-- **Hardware Output Switching**: Reassign a hardware output target to a selected physical output device with a dedicated button
-- **Real-time Feedback**: Visual indicators show current audio levels, mute status, and device state
-- **Service Monitoring**: Automatic detection of PipeWeaver daemon availability with visual status indicators
+| Action | Goes on | What it does |
+|:---:|---|---|
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[Knob](#dials) | Dial | Volume, mute and mix of a PipeWeaver device |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/button.png" width="44" alt="" /><br />[Volume](#volume-and-mute-keys) | Key | Volume up, volume down or mute |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/slider.png" width="44" alt="" /><br />[Slider](#sliders) | Two keys | A volume slider across two keys |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/route.png" width="44" alt="" /><br />[Route](#route-toggle) | Key | Turns the route from a source into a target on or off |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/switch.png" width="44" alt="" /><br />[Switch](#output-and-input-switches) | Key | Moves an output or input to another physical device |
+| <img src="opendeck/com.designgears.deckweaver.sdPlugin/icons/knob.png" width="44" alt="" /><br />[App Volume](#app-volume) | Dial or key | A knob, volume key or slider for one app, or for the app you're using |
 
-### Stream Deck Integration
-- **Knob Support**: Full support for Stream Deck+ and Studio dials
-  - Turn clockwise/counter-clockwise for volume up/down
-  - Press to toggle mute
-- **Visual Feedback**: Dynamic icons and volume bars show device status and audio levels
-- **Real-time Metering**: Visual audio level meters for source and target devices
+In PipeWeaver, a **source** is a channel that sound comes in on, such as your microphone, music or game. A **target** is where the sound goes, such as your headphones or a stream mix. Dials, volume keys and sliders control either kind.
 
-### Configuration
-- **Multi-language Support**: English (en_US), Spanish (es_ES), Chinese (zh_CN), French (fr_FR), German (de_DE)
-- **Custom Icons**: Use StreamController icon packs or custom SVG/PNG files
-- **Adjustable Steps**: Configure volume step size (5-20%) per your preference
-- **Meter Controls**: Enable/disable audio level meters, customize meter color, and invert meter color
-- **Volume Bar Color**: Customize volume bar color or use device color
-- **Persistent Settings**: Device selections and configurations are saved automatically
+Every action follows PipeWeaver live: change something in PipeWeaver itself and the deck updates too.
 
-## Building (developers)
+### Dials
 
-The project is a Cargo workspace with a shared core and two host targets:
+<p align="center"><img src="docs/images/dial.png" width="700" alt="The parts of a dial's strip: icon, device name, volume, volume bar, level meter, mute 1 or 2, linked volumes, and mix A or B" /></p>
 
-| Crate | Output | Host |
-|-------|--------|------|
-| `deckweaver-core` | Rust library | PipeWeaver IPC + rendering |
-| `deckweaver-py` | `deckweaver/_core.abi3.so` | StreamController (Python/PyO3) |
-| `deckweaver-opendeck` | `opendeck/.../bin/deckweaver` | OpenDeck (OpenAction binary) |
+The bar takes the colour the device has in PipeWeaver. The level meter goes from green through yellow to red, and its peak stays lit for a moment.
 
-```bash
-# Build both targets (default)
-./build.sh release
+| Mix A | Mix B, linked | Muted |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/dial-source.png" width="200" alt="Voice at 80 percent on mix A" /> | <img src="docs/images/deck/dial-mix-b.png" width="200" alt="Music at 65 percent on mix B, with the link symbol" /> | <img src="docs/images/deck/dial-muted.png" width="200" alt="Game, greyed out with a red mute label" /> |
+| **Target** | **Bar only** | **App** |
+| <img src="docs/images/deck/dial-target.png" width="200" alt="Headphones at 55 percent" /> | <img src="docs/images/deck/dial-plain.png" width="200" alt="Voice with only its name and a volume bar" /> | <img src="docs/images/deck/dial-app.png" width="200" alt="Browser at 100 percent, playing into the System channel" /> |
 
-# StreamController only (--sc and -sc also work)
-./build.sh release --streamcontroller
+**Gestures**
 
-# OpenDeck only (--od and -od also work)
-./build.sh release --opendeck
+| Gesture | OpenDeck | Swapped | StreamController |
+|---|---|---|---|
+| Turn | Volume | Volume | Volume |
+| Press | Mute | Mute 1/2 | Mute |
+| Hold | Mute 1/2 | Mix A/B | – |
+| Tap | Mute 1/2 | Mute | Mute 1/2 |
+| Double-tap | Mix A/B | – | Mix A/B |
+| Tap and hold | – | – | Link volumes |
 
-# Build and install both
-./build.sh release --install
+Press and hold are on the dial; the taps are on the strip above it. "Swapped" is OpenDeck with [Swap press and tap](#settings) turned on.
 
-# Install OpenDeck plugin bundle only
-./build.sh release --opendeck --install
-```
+- **Mix A/B** switches the mix. A source has a separate volume for each mix, and the dial changes the one shown. On a target, switching the mix changes which one it plays.
+- **Mute 1/2** picks which mute the dial works on; it doesn't mute anything by itself. A source has two mutes in PipeWeaver, and each can silence it everywhere or only in the targets you choose there. A target has one mute.
+- **Link volumes** links or unlinks the A and B volumes, so they move together.
 
-`--install`/`-i` installs whichever targets the build selected, so pair it with
-`--streamcontroller` or `--opendeck` to install just one.
+### Volume and mute keys
 
-The Python extension uses PyO3's abi3 stable ABI and works on **any Python 3.11+**.
+| Up | Down | Own icon |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/volume-up.png" width="110" alt="Volume up key" /> | <img src="docs/images/deck/volume-down.png" width="110" alt="Volume down key" /> | <img src="docs/images/deck/volume-icon.png" width="110" alt="Volume up key with a music icon" /> |
+| **Mute** | **Muted** | **Own icon** |
+| <img src="docs/images/deck/mute.png" width="110" alt="Mute key, not muted" /> | <img src="docs/images/deck/mute-on.png" width="110" alt="Mute key, muted" /> | <img src="docs/images/deck/mute-icon.png" width="110" alt="Muted key with a gamepad icon" /> |
 
-- **StreamController:** `./build.sh release` or `pip install .` (maturin)
-- **OpenDeck:** copy or symlink `opendeck/com.designgears.deckweaver.sdPlugin` into your OpenDeck plugins directory, or use `--opendeck --install`
+Hold an up or down key to keep going. You set how fast it repeats for each key.
 
-Built files (`deckweaver/_core.abi3.so`, the OpenDeck binary, `deckweaver.streamDeckPlugin`) are not committed; `build.sh` writes them into the tree for local use and they are gitignored.
+On a source, volume keys and sliders work on mix A and Mute 1. Use a dial for mix B and Mute 2.
 
-## Releasing
+### Sliders
 
-Releases are built by GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)). Push a tag and CI does the rest:
+| Vertical | Horizontal |
+|:---:|:---:|
+| <img src="docs/images/deck/slider.png" width="120" alt="A slider across two stacked keys" /> | <img src="docs/images/deck/slider-horizontal.png" width="256" alt="A slider across two keys side by side" /> |
 
-```bash
-git tag v0.8.0
-git push origin v0.8.0
-```
+Put the action on two keys next to each other, choose the same device, and set one key to each half. The top or right key raises the volume and the other lowers it. Hold either to keep going.
 
-CI runs the tests, builds both plugins with `release.sh`, and publishes the GitHub release `v0.8.0` with:
+### Route Toggle
 
-| File | For |
-|------|-----|
-| `deckweaver-streamcontroller-<version>.zip` | StreamController |
-| `deckweaver-opendeck-<version>.streamDeckPlugin` | OpenDeck |
-| `SHA256SUMS` | checksums |
+| On | Off |
+|:---:|:---:|
+| <img src="docs/images/deck/route-on.png" width="110" alt="Voice to Headphones, on" /> | <img src="docs/images/deck/route-off.png" width="110" alt="Voice to Headphones, off" /> |
 
-Versions live only in git tags: the repo's manifests say `0.0.0`, and every build stamps the real version into what it produces, so there is no version-bump commit. A release build takes it from its tag; a local `./build.sh` takes it from `git describe` (`scripts/version.sh`), e.g. `0.8.1-8-ge50c4f1` for 8 commits after v0.8.1, with `-dirty` for uncommitted changes. A tag with a pre-release part (`v0.8.0-beta.1`) publishes a pre-release. Pushes to `main` and pull requests build and test the same way, keeping the files as a workflow artifact without releasing; **Actions → Build → Run workflow** can also build (and optionally release) a given version.
+Sends a source to a target, or stops sending it. For example, you can hear your own microphone in your headphones only when you want to.
 
-To build the release files locally: `./release.sh 0.8.0` (needs a clean tree; output in `out/0.8.0/`).
+### Output and input switches
 
-## Requirements
+| Output | Input |
+|:---:|:---:|
+| <img src="docs/images/deck/switch-output.png" width="110" alt="Output switch key for Headphones" /> | <img src="docs/images/deck/switch-input.png" width="110" alt="Input switch key for Microphone" /> |
 
-- **PipeWeaver**: Daemon running on `localhost:14565` (Linux)
-- **One host app:**
-  - **StreamController** 1.5.0-beta.12 or later, or
-  - **OpenDeck** with Stream Deck-compatible plugin support
-- **Stream Deck device** (Stream Deck+, Studio, etc. recommended for dial actions)
+Each key moves a PipeWeaver hardware channel to one physical device and disconnects whatever it was using before. Make one key for your speakers and one for your headset to swap between them.
 
-## Installation
+The device is remembered by name, so the key still works after a reboot or after you plug the device back in.
 
-### StreamController
+### App volume
 
-1. Download `deckweaver-streamcontroller-<version>.zip` from the [latest release](https://github.com/designgears/DeckWeaver/releases/latest) and unzip it into StreamController's plugins folder (`~/.var/app/com.core447.StreamController/data/plugins/` for the Flatpak), or build and install from source with `./build.sh release --streamcontroller --install`
-2. Ensure PipeWeaver is running on `localhost:14565`
-3. Add a DeckWeaver action and configure devices in the plugin UI
+| Dial | Volume | Mute | Slider |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/images/deck/dial-app.png" width="200" alt="App dial for Browser" /> | <img src="docs/images/deck/app-key.png" width="110" alt="App volume up key" /> | <img src="docs/images/deck/app-mute.png" width="110" alt="App mute key" /> | <img src="docs/images/deck/app-slider.png" width="230" alt="App slider across two keys" /> |
+
+App Volume Knob, App Volume and App Volume Slider control one app instead of a PipeWeaver device. On the app dial, both a press and a tap mute. The dial also shows where the app is playing.
+
+- **They don't need PipeWeaver.** They talk to PipeWire or PulseAudio directly.
+- **An app is listed while it plays sound.** Once chosen, it stays set when the app closes and works again when it comes back.
+- **Focused application** follows the window you're using, so one dial can control whatever is in front of you.
+
+"Focused application" appears where the desktop can report the focused window. GNOME on Wayland has no way to ask.
+
+| Desktop | Supported |
+|---|:---:|
+| KDE Plasma | ✅ |
+| Hyprland | ✅ |
+| niri | ✅ |
+| Sway and i3 | ✅ |
+| Other X11 desktops | ✅ |
+| GNOME on Wayland | ❌ |
+
+## Install
+
+You need:
+
+- Linux. The downloads are for x86-64; on ARM64, [build from source](#build-from-source).
+- OpenDeck, or StreamController 1.5.0-beta.12 or later.
+- [PipeWeaver](https://github.com/pipeweaver/pipeweaver) running on the same computer, on its usual port (14565). Only the app actions work without it.
+- A Stream Deck. Dial actions need a model with dials, such as the Stream Deck+.
 
 ### OpenDeck
 
+1. Download the `.streamDeckPlugin` file from the [latest release](https://github.com/designgears/DeckWeaver/releases/latest).
+2. In OpenDeck's plugin manager, install it from the file.
+3. Drag an action from the DeckWeaver category onto a key or dial, then choose a device in its settings.
+
+### StreamController
+
+1. Download the `.zip` file from the [latest release](https://github.com/designgears/DeckWeaver/releases/latest).
+2. Unzip it into StreamController's plugins folder. For the Flatpak, that is:
+
+   ```text
+   ~/.var/app/com.core447.StreamController/data/plugins/
+   ```
+
+3. Restart StreamController, add a DeckWeaver action, and choose a device in its settings.
+
+## Settings
+
+| Setting | Actions | What it does |
+|---|---|---|
+| Device or app | All | What the action controls |
+| Mix | Knob | Starts the dial on mix A or B (OpenDeck only) |
+| Volume step | Knobs, keys, sliders | How far one step goes, 1–20% |
+| Repeat while held | Keys, sliders | Time between steps while you hold the key, 50–1000 ms |
+| Orientation | Sliders | Vertical or horizontal |
+| Icon | All but sliders | Your own icon instead of the standard one |
+| Volume percentage | Knobs | Shows or hides the number |
+| Level meter | Knobs, sliders | Shows or hides the meter |
+| Swap press and tap | Knob | Changes the [gestures](#dials) (OpenDeck only) |
+
+### In OpenDeck
+
+The settings follow OpenDeck's language and your light or dark theme.
+
+**Knob**
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png" />
-  <img src="docs/images/settings-light.png" width="900" alt="Dial settings in OpenDeck: device, mix, volume step, icon and display options" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/dial-dark.png" />
+  <img src="docs/images/settings/dial-light.png" width="900" alt="Knob settings: device, mix, volume step, swap press and tap, icon, volume percentage and level meter" />
 </picture>
 
-1. Download `deckweaver-opendeck-<version>.streamDeckPlugin` from the [latest release](https://github.com/designgears/DeckWeaver/releases/latest) and install it from OpenDeck's plugin manager, or build and install from source with `./build.sh release --opendeck --install`
-2. Restart OpenDeck / reload plugins
-3. Add a DeckWeaver action and configure it in the property inspector
+**Volume**
 
-## Usage
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/volume-dark.png" />
+  <img src="docs/images/settings/volume-light.png" width="900" alt="Volume key settings: device, up, down or mute, volume step, repeat while held and icon" />
+</picture>
 
-### Basic Controls
-- **Turn dial clockwise**: Increase volume by configured step amount
-- **Turn dial counter-clockwise**: Decrease volume by configured step amount
-- **Press dial**: Toggle mute/unmute
-- **Volume key**: Raises, lowers or mutes. In OpenDeck, pick Up, Down or Mute; in StreamController, a positive step raises the volume, a negative one lowers it and `0` makes it a mute toggle. Hold the key to keep stepping.
-- **Route Toggle key**: Turns the selected source → target route on or off; the key shows whether the route is on or off
+<details>
+<summary><b>More pictures:</b> slider, route, switch, app and the icon picker</summary>
 
-### Configuration Options
-- **Device Selection**: Choose audio device from available PipeWeaver devices (with refresh button)
-- **Custom Icon**: Select custom icons from StreamController icon packs or custom SVG/PNG files
-- **Volume Step**: Adjust volume step size (5-20% increments)
-- **Meters Enabled**: Toggle audio level meter display on/off
-- **Meter Color**: Customize meter color or invert volume bar color for meters
-- **Volume Bar Color**: Override volume bar color or use device color automatically
-- **Swap Press and Tap** (OpenDeck knob): Tap the touch strip to mute and press the dial to switch the mute target; holding the dial then toggles the mix
-- **Language**: Set interface language or use OS default (in plugin settings)
-- **Output Device Switch Button**: Pick a hardware output target and the physical device that should be attached when pressed
-- **Route Toggle Button**: Pick a source and a target; each press routes or un-routes that source into that target
+**Slider**
 
-## Device Types
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/slider-dark.png" />
+  <img src="docs/images/settings/slider-light.png" width="900" alt="Slider settings: device, top or bottom half, volume step, repeat while held, orientation and level meter" />
+</picture>
 
-- **Source Devices**: Input virtual devices with volume and mute control
-- **Target Devices**: Output virtual devices with direct volume and mute control
+**Route Toggle**
 
-## Support
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/route-dark.png" />
+  <img src="docs/images/settings/route-light.png" width="900" alt="Route Toggle settings: source, target and icon" />
+</picture>
 
-For issues related to:
-- **Plugin functionality**: Create an issue on GitHub
-- **PipeWeaver daemon**: Refer to PipeWeaver documentation
-- **StreamController**: Check StreamController documentation and support channels
+**Output Switch**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/output-dark.png" />
+  <img src="docs/images/settings/output-light.png" width="900" alt="Output Switch settings: hardware output, the device to switch it to, and icon" />
+</picture>
+
+**App Volume Knob**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/app-dark.png" />
+  <img src="docs/images/settings/app-light.png" width="900" alt="App Volume Knob settings: application set to the focused application, volume step, icon, volume percentage and level meter" />
+</picture>
+
+**Icon picker**, with more than 2,000 [Font Awesome](https://fontawesome.com) icons to search
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings/icons-dark.png" />
+  <img src="docs/images/settings/icons-light.png" width="900" alt="The icon picker open, with a search box and a grid of icons" />
+</picture>
+
+</details>
+
+### In StreamController
+
+StreamController shows the same actions with its own settings rows, and calls them "PipeWeaver Knob", "PipeWeaver Volume" and so on. A few things differ:
+
+- **Volume keys and sliders** use a signed volume step from −20 to 20. A positive step makes an up key or the top (or right) half of a slider, and a negative one makes a down key or the other half. On a volume key, `0` makes it a mute key.
+- **Icons** come from StreamController's icon packs or your own image files.
+- **Language** is in the plugin's settings.
+
+### Languages
+
+English, German, Spanish, French and Simplified Chinese. Some of the settings text is still only in English.
+
+## Troubleshooting
+
+When an action has nothing to control, it says why:
+
+| On the deck | What it means | What to do |
+|:---:|---|---|
+| <img src="docs/images/deck/notice-unset.png" width="110" alt="Not set up" /> | Nothing is chosen yet | Choose a device or app in the action's settings |
+| <img src="docs/images/deck/notice-offline.png" width="110" alt="PipeWeaver offline" /> | DeckWeaver can't reach PipeWeaver | Start PipeWeaver. DeckWeaver reconnects by itself |
+| <img src="docs/images/deck/notice-missing.png" width="110" alt="Device not found" /> | The chosen device isn't in PipeWeaver any more | Choose another device in the settings |
+| <img src="docs/images/deck/notice-silent.png" width="110" alt="No sound playing" /> | The chosen or focused app isn't playing anything | Nothing: the controls come back when it plays |
+
+App actions show "No audio server" if PipeWire or PulseAudio can't be reached.
+
+When you [open an issue](https://github.com/designgears/DeckWeaver/issues), include DeckWeaver's log from OpenDeck, after checking it for anything private. It's in this folder, in the file that starts with `com.designgears.deckweaver`:
+
+```text
+~/.local/share/opendeck/logs/plugins/
+```
+
+## Build from source
+
+You need Rust, Python 3.11 or later, `zip`, `rsync` and the PulseAudio headers (`libpulse-dev` on Debian and Ubuntu, `libpulse` on Arch).
+
+```bash
+./build.sh release --opendeck --install          # build and install for OpenDeck
+./build.sh release --streamcontroller --install  # build and install for StreamController
+./build.sh release                               # build both, install nothing
+```
+
+Restart the app afterwards. `--install` replaces the installed plugin. To install somewhere else, set the plugin's folder first:
+
+```bash
+export DECKWEAVER_OPENDECK_DEST=/path/to/plugin  # OpenDeck
+export DECKWEAVER_PLUGIN_DEST=/path/to/plugin    # StreamController
+```
+
+### How it's put together
+
+Both plugins share one Rust core, so they behave and look the same.
+
+| Part | What it is |
+|---|---|
+| [Core](crates/deckweaver-core) | Talks to PipeWeaver and PipeWire/PulseAudio, follows the focused window, and draws every image |
+| [OpenDeck plugin](crates/deckweaver-opendeck) | A native program |
+| [OpenDeck files](opendeck) | The plugin's manifest, icons and settings pages |
+| [Python bindings](crates/deckweaver-py) | The core for StreamController, for any Python from 3.11 |
+| [StreamController plugin](main.py) | Its actions and settings, in Python |
+| [Translations](locales) | Used by both plugins |
+
+Run the tests with `cargo test --workspace --locked`.
+
+To redraw the deck pictures on this page, the thumbnail and the icons:
+
+```bash
+cargo run -p deckweaver-core --example artwork
+```
+
+### Releases
+
+Push a tag, and GitHub Actions tests, builds and publishes the release:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+- The version lives only in the tag. The manifests in the repo say `0.0.0`, and each build fills in the real one.
+- A tag such as `v1.3.0-beta.1` publishes a pre-release.
+- Pushes to `main` and pull requests are built and tested the same way, without a release.
+- `./release.sh 1.2.3` builds the same files locally into `out/1.2.3/`. It needs a clean working tree.
+
+## Credits and licence
+
+DeckWeaver is free software; see [LICENSE](LICENSE). It uses the Inter typeface and icons from Font Awesome and Lucide, which are listed with the libraries it builds on in [attribution.json](attribution.json).

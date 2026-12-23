@@ -1,5 +1,6 @@
-//! Draws the project's pictures: the README's Stream Deck+ (`docs/images/deck.png`) with the real
-//! renderers, and the store thumbnail and OpenDeck icons from the SVGs in `store/artwork/`.
+//! Draws the project's pictures: the README's Stream Deck+ (`docs/images/deck.png`) and single keys
+//! and dials (`docs/images/deck/`) with the real renderers, and the store thumbnail, the OpenDeck
+//! icons and the README's dial diagram from the SVGs in `store/artwork/`.
 //!
 //! ```sh
 //! cargo run -p deckweaver-core --example artwork
@@ -7,8 +8,8 @@
 
 use deckweaver_core::{
     ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, KEY_ICON_RATIO,
-    KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, RenderParams, SliderHalf, SliderRenderer,
-    svg_data_to_png_bytes,
+    KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams, SliderHalf,
+    SliderRenderer, svg_data_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -84,12 +85,12 @@ fn main() {
     };
 
     let slider = SliderRenderer::new(KEY);
-    let slider = |is_top| {
+    let slider = |params: &RenderParams, is_top, is_horizontal| {
         let half = SliderHalf {
             is_top,
-            is_horizontal: false,
+            is_horizontal,
         };
-        slider.render(&music, half)
+        slider.render(params, half)
     };
     let button = ButtonRenderer::new(KEY);
     let key = |kind, params, slug: Option<&str>| {
@@ -97,11 +98,11 @@ fn main() {
         button.render(kind, params, icon.as_ref())
     };
     let keys = [
-        slider(true),
+        slider(&music, true, false),
         key(KeyKind::VolumeUp, &voice, None),
         key(KeyKind::Mute, &game, Some("solid/gamepad")),
         key(KeyKind::Route, &route, None),
-        slider(false),
+        slider(&music, false, false),
         key(KeyKind::VolumeDown, &voice, None),
         key(KeyKind::Mute, &app, Some("solid/globe")),
         key(KeyKind::Switch, &headphones, None),
@@ -141,6 +142,81 @@ fn main() {
     deck.save(&out).expect("write image");
     println!("wrote {out}");
 
+    let dial = |params: &RenderParams, slug: &str| {
+        vec![knob.render(params, icon(slug, KNOB_ICON_SIZE).as_ref())]
+    };
+    let plain = RenderParams {
+        meters_enabled: false,
+        show_volume: false,
+        ..voice.clone()
+    };
+    let output = RenderParams {
+        volume: 55,
+        meter_value: 44,
+        meter_peak: 60,
+        ..headphones.clone()
+    };
+    let microphone = RenderParams {
+        name: "Microphone".into(),
+        ..voice.clone()
+    };
+    let voice_muted = RenderParams {
+        muted: true,
+        ..voice.clone()
+    };
+    let route_off = RenderParams {
+        muted: true,
+        ..route.clone()
+    };
+    let single = |kind, params| vec![key(kind, params, None)];
+    let globe = Some("solid/globe");
+    let notice = |notice: Notice| vec![notice.render(KEY, KEY)];
+    let tiles = [
+        ("dial-source", dial(&voice, "solid/microphone")),
+        ("dial-mix-b", dial(&music, "solid/music")),
+        ("dial-muted", dial(&game, "solid/gamepad")),
+        ("dial-target", dial(&output, "solid/headphones")),
+        ("dial-plain", dial(&plain, "solid/microphone")),
+        ("dial-app", dial(&app, "solid/globe")),
+        ("volume-up", single(KeyKind::VolumeUp, &voice)),
+        ("volume-down", single(KeyKind::VolumeDown, &voice)),
+        ("mute", single(KeyKind::Mute, &voice)),
+        ("mute-on", single(KeyKind::Mute, &voice_muted)),
+        (
+            "volume-icon",
+            vec![key(KeyKind::VolumeUp, &music, Some("solid/music"))],
+        ),
+        (
+            "mute-icon",
+            vec![key(KeyKind::Mute, &game, Some("solid/gamepad"))],
+        ),
+        ("route-on", single(KeyKind::Route, &route)),
+        ("route-off", single(KeyKind::Route, &route_off)),
+        ("switch-output", single(KeyKind::Switch, &headphones)),
+        ("switch-input", single(KeyKind::Switch, &microphone)),
+        ("app-key", vec![key(KeyKind::VolumeUp, &app, globe)]),
+        ("app-mute", vec![key(KeyKind::Mute, &app, globe)]),
+        ("notice-unset", notice(Notice::Unset("Not set up"))),
+        (
+            "notice-offline",
+            notice(Notice::Fault("PipeWeaver offline")),
+        ),
+        ("notice-missing", notice(Notice::Fault("Device not found"))),
+        ("notice-silent", notice(Notice::Idle("No sound playing"))),
+    ];
+    std::fs::create_dir_all(format!("{root}/docs/images/deck")).expect("create docs/images/deck");
+    for (name, frames) in tiles {
+        tile(root, name, frames, false);
+    }
+    // The top half comes first when stacked, but is the right one side by side.
+    let stacked = [true, false].map(|top| slider(&music, top, false));
+    tile(root, "slider", stacked.into(), true);
+    for (name, params) in [("slider-horizontal", &music), ("app-slider", &app)] {
+        let halves = [false, true].map(|top| slider(params, top, true));
+        tile(root, name, halves.into(), false);
+    }
+    render_svg(root, "dial", 2.0, "docs/images/dial.png");
+
     // After the deck, which the thumbnail shows.
     let icons = "opendeck/com.designgears.deckweaver.sdPlugin/icons";
     render_svg(root, "thumbnail", 1.0, "store/Thumbnail.png");
@@ -149,6 +225,22 @@ fn main() {
     for name in ["knob", "button", "slider", "switch", "route"] {
         render_svg(root, name, 1.0, &format!("{icons}/{name}.png"));
     }
+}
+
+/// Keys or a dial on black as `docs/images/deck/<name>.png`, two keys as far apart as on a deck.
+fn tile(root: &str, name: &str, frames: Vec<Frame>, stacked: bool) {
+    let (_, w, h) = *frames[0].as_ref().expect("render");
+    let last = frames.len() as u32 - 1;
+    let (dx, dy) = if stacked { (0, h + GAP) } else { (w + GAP, 0) };
+    let mut image = RgbaImage::new(w + dx * last, h + dy * last);
+    for (i, frame) in frames.into_iter().enumerate() {
+        let (x, y) = (dx * i as u32, dy * i as u32);
+        rounded(&mut image, (x, y, w, h), 16, [0, 0, 0, 255]);
+        place(&mut image, frame, x, y);
+    }
+    let out = format!("{root}/docs/images/deck/{name}.png");
+    image.save(&out).expect("write image");
+    println!("wrote {out}");
 }
 
 fn render_svg(root: &str, name: &str, scale: f32, out: &str) {

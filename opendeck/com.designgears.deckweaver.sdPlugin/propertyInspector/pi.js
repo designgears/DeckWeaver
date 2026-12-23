@@ -225,7 +225,8 @@ function pageHtml() {
           ),
       )}
       ${card(
-        ICON_ROW,
+        // A slider has no room for an icon.
+        page.step !== "slider" && ICON_ROW,
         page.step === "slider" && orientationRow,
         page.showVolume && switchRow("showVolume", "Volume percentage", "ui.show_volume.title"),
         page.meters && switchRow("metersEnabled", "Level meter"),
@@ -310,7 +311,7 @@ function initInspector(options) {
     const event = page.picker === "app" ? "refreshApps" : "refreshDevices";
     websocket?.send(JSON.stringify({ event: "sendToPlugin", context: uuid, payload: { event } }));
   });
-  wireIconPicker();
+  if (byId("iconPicker")) wireIconPicker();
   populateFromSettings();
 }
 
@@ -341,7 +342,7 @@ function populateFromSettings() {
   check("showVolume", settings.show_volume !== false);
   check("swapPressAndTap", settings.swap_press_and_tap === true);
   updateVisibility();
-  showSelectedIcon();
+  if (byId("iconPicker")) showSelectedIcon();
 }
 
 // Rows that mean nothing for the current choice.
