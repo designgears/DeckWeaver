@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="370" viewBox="0 0 800 370" font-family="Inter" font-size="17" font-weight="600">
+  <!-- The README's guide to a dial's strip. Rendered by the artwork example. -->
+  <rect width="800" height="370" rx="24" fill="#1e2026"/>
+  <rect x="200" y="76" width="400" height="200" rx="20" fill="#000"/>
+  <image x="200" y="76" width="400" height="200" xlink:href="../../docs/images/deck/dial-mix-b.png"/>
+  <g fill="none" stroke="#7d8696" stroke-width="2" stroke-linecap="round">
+    <path d="M225 68V52M322 68V52M548 68V52"/>
+    <path d="M192 176H168M608 213H632"/>
+    <path d="M268 284V302M464 284V302M547 284V330"/>
+  </g>
+  <g fill="#f4f5f7">
+    <g text-anchor="middle">
+      <text x="225" y="40">Icon</text>
+      <text x="322" y="40">Device</text>
+      <text x="548" y="40">Volume</text>
+      <text x="268" y="324">Mute 1 or 2</text>
+      <text x="464" y="324">Volumes linked</text>
+      <text x="547" y="352">Mix A or B</text>
+    </g>
+    <text x="158" y="182" text-anchor="end">Volume bar</text>
+    <text x="642" y="219">Level meter</text>
+  </g>
+</svg>
