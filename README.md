@@ -1,4 +1,4 @@
-<img width="629" height="102" alt="image" src="https://github.com/user-attachments/assets/2dfc5dd2-052e-4d4c-a382-b2e653eee3e3" />
+<p align="center"><img src="docs/images/deck.png" width="856" alt="DeckWeaver on a Stream Deck+: a volume slider, volume, mute, route and switch keys, and four dials with volume bars and level meters" /></p>
 
 # DeckWeaver
 
@@ -111,6 +111,11 @@ To build the release files locally: `./release.sh 0.8.0` (needs a clean tree; ou
 
 ### OpenDeck
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png" />
+  <img src="docs/images/settings-light.png" width="900" alt="Dial settings in OpenDeck: device, mix, volume step, icon and display options" />
+</picture>
+
 1. Download `deckweaver-opendeck-<version>.streamDeckPlugin` from the [latest release](https://github.com/designgears/DeckWeaver/releases/latest) and install it from OpenDeck's plugin manager, or build and install from source with `./build.sh release --opendeck --install`
 2. Restart OpenDeck / reload plugins
 3. Add a DeckWeaver action and configure it in the property inspector
@@ -121,7 +126,7 @@ To build the release files locally: `./release.sh 0.8.0` (needs a clean tree; ou
 - **Turn dial clockwise**: Increase volume by configured step amount
 - **Turn dial counter-clockwise**: Decrease volume by configured step amount
 - **Press dial**: Toggle mute/unmute
-- **Volume key**: Positive step raises the volume, negative lowers it, `0` makes it a mute toggle. Hold the key to keep stepping.
+- **Volume key**: Raises, lowers or mutes. In OpenDeck, pick Up, Down or Mute; in StreamController, a positive step raises the volume, a negative one lowers it and `0` makes it a mute toggle. Hold the key to keep stepping.
 - **Route Toggle key**: Turns the selected source → target route on or off; the key shows whether the route is on or off
 
 ### Configuration Options

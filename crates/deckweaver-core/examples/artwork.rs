@@ -1,0 +1,197 @@
+//! Draws the project's pictures: the README's Stream Deck+ (`docs/images/deck.png`) with the real
+//! renderers, and the store thumbnail and OpenDeck icons from the SVGs in `store/artwork/`.
+//!
+//! ```sh
+//! cargo run -p deckweaver-core --example artwork
+//! ```
+
+use deckweaver_core::{
+    ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, KEY_ICON_RATIO,
+    KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, RenderParams, SliderHalf, SliderRenderer,
+    svg_data_to_png_bytes,
+};
+use image::{Rgba, RgbaImage};
+use resvg::{tiny_skia, usvg};
+
+const KEY: u32 = KEYPAD_SIZE;
+const PAD: u32 = 28;
+const GAP: u32 = 20;
+const VIOLET: Option<(u8, u8, u8)> = Some((168, 85, 247));
+const ORANGE: Option<(u8, u8, u8)> = Some((255, 149, 0));
+
+type Frame = Option<(Vec<u8>, u32, u32)>;
+
+fn main() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let icons = std::fs::read_to_string(format!(
+        "{root}/opendeck/com.designgears.deckweaver.sdPlugin/propertyInspector/fontawesome-icons.json"
+    ))
+    .expect("icon list");
+    let icons: Vec<serde_json::Value> = serde_json::from_str(&icons).expect("icon list");
+    let icon = |slug: &str, size: f32| {
+        let icon = icons.iter().find(|icon| icon["slug"] == slug);
+        let svg = icon.and_then(|icon| icon["svg"].as_str()).expect(slug);
+        let svg = svg.replace("currentColor", "#ffffff");
+        CachedIcon::decode(&svg_data_to_png_bytes(svg.as_bytes()).expect(slug), size)
+    };
+
+    let voice = RenderParams {
+        name: "Voice".into(),
+        show_name: true,
+        volume: 80,
+        is_source: true,
+        meter_value: 58,
+        meter_peak: 74,
+        meters_enabled: true,
+        show_volume: true,
+        ..Default::default()
+    };
+    let music = RenderParams {
+        name: "Music".into(),
+        volume: 65,
+        meter_value: 86,
+        meter_peak: 97,
+        mix_b_active: true,
+        source_volumes_linked: true,
+        device_color: VIOLET,
+        ..voice.clone()
+    };
+    let game = RenderParams {
+        name: "Game".into(),
+        volume: 45,
+        muted: true,
+        meter_value: 40,
+        meter_peak: 52,
+        ..voice.clone()
+    };
+    let app = RenderParams {
+        name: "Browser".into(),
+        volume: 100,
+        meter_value: 48,
+        meter_peak: 66,
+        device_color: ORANGE,
+        routed_to: Some("System".into()),
+        ..voice.clone()
+    };
+    let headphones = RenderParams {
+        name: "Headphones".into(),
+        is_source: false,
+        ..voice.clone()
+    };
+    let route = RenderParams {
+        route_target: Some("Headphones".into()),
+        ..voice.clone()
+    };
+
+    let slider = SliderRenderer::new(KEY);
+    let slider = |is_top| {
+        let half = SliderHalf {
+            is_top,
+            is_horizontal: false,
+        };
+        slider.render(&music, half)
+    };
+    let button = ButtonRenderer::new(KEY);
+    let key = |kind, params, slug: Option<&str>| {
+        let icon = slug.and_then(|slug| icon(slug, KEY as f32 * KEY_ICON_RATIO));
+        button.render(kind, params, icon.as_ref())
+    };
+    let keys = [
+        slider(true),
+        key(KeyKind::VolumeUp, &voice, None),
+        key(KeyKind::Mute, &game, Some("solid/gamepad")),
+        key(KeyKind::Route, &route, None),
+        slider(false),
+        key(KeyKind::VolumeDown, &voice, None),
+        key(KeyKind::Mute, &app, Some("solid/globe")),
+        key(KeyKind::Switch, &headphones, None),
+    ];
+
+    let (strip_w, strip_h) = (ENCODER_STRIP_WIDTH * 4, ENCODER_STRIP_HEIGHT);
+    let width = strip_w + PAD * 2;
+    let height = PAD * 2 + (KEY + GAP) * 2 + strip_h;
+    let mut deck = RgbaImage::new(width, height);
+    rounded(&mut deck, (0, 0, width, height), 32, [30, 32, 38, 255]);
+
+    for (i, frame) in keys.into_iter().enumerate() {
+        let (column, row) = (i as u32 % 4, i as u32 / 4);
+        let x = PAD + column * ENCODER_STRIP_WIDTH + (ENCODER_STRIP_WIDTH - KEY) / 2;
+        let y = PAD + row * (KEY + GAP);
+        rounded(&mut deck, (x, y, KEY, KEY), 16, [0, 0, 0, 255]);
+        place(&mut deck, frame, x, y);
+    }
+
+    let top = height - PAD - strip_h;
+    rounded(&mut deck, (PAD, top, strip_w, strip_h), 12, [0, 0, 0, 255]);
+    let knob = KnobRenderer::new(ENCODER_STRIP_WIDTH, ENCODER_STRIP_HEIGHT);
+    for (i, (params, slug)) in [
+        (&voice, "solid/microphone"),
+        (&music, "solid/music"),
+        (&game, "solid/gamepad"),
+        (&app, "solid/globe"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = knob.render(params, icon(slug, KNOB_ICON_SIZE).as_ref());
+        place(&mut deck, frame, PAD + i as u32 * ENCODER_STRIP_WIDTH, top);
+    }
+
+    let out = format!("{root}/docs/images/deck.png");
+    deck.save(&out).expect("write image");
+    println!("wrote {out}");
+
+    // After the deck, which the thumbnail shows.
+    let icons = "opendeck/com.designgears.deckweaver.sdPlugin/icons";
+    render_svg(root, "thumbnail", 1.0, "store/Thumbnail.png");
+    render_svg(root, "plugin", 0.5, &format!("{icons}/plugin.png"));
+    render_svg(root, "plugin", 1.0, &format!("{icons}/plugin@2x.png"));
+    for name in ["knob", "button", "slider", "switch", "route"] {
+        render_svg(root, name, 1.0, &format!("{icons}/{name}.png"));
+    }
+}
+
+fn render_svg(root: &str, name: &str, scale: f32, out: &str) {
+    let dir = format!("{root}/store/artwork");
+    let mut options = usvg::Options {
+        resources_dir: Some(dir.clone().into()),
+        ..Default::default()
+    };
+    for weight in ["SemiBold", "Bold"] {
+        let font = format!("{root}/crates/deckweaver-core/assets/fonts/Inter-{weight}.ttf");
+        let fonts = options.fontdb_mut();
+        fonts.load_font_file(font).expect("bundled Inter");
+    }
+    let svg = std::fs::read_to_string(format!("{dir}/{name}.svg")).expect("read SVG");
+    let tree = usvg::Tree::from_str(&svg, &options).expect("valid SVG");
+    let size = tree.size().to_int_size().scale_by(scale).expect("size");
+    let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height()).expect("size");
+    let transform = tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    pixmap.save_png(format!("{root}/{out}")).expect("write PNG");
+    println!("wrote {out}");
+}
+
+fn place(deck: &mut RgbaImage, frame: Frame, x: u32, y: u32) {
+    let (data, w, h) = frame.expect("render");
+    let image = RgbaImage::from_raw(w, h, data).expect("well-formed buffer");
+    image::imageops::overlay(deck, &image, x as i64, y as i64);
+}
+
+fn rounded(image: &mut RgbaImage, (x, y, w, h): (u32, u32, u32, u32), radius: u32, color: [u8; 4]) {
+    let r = radius as f32;
+    for py in 0..h {
+        for px in 0..w {
+            // Distance outside the corner circle's centre, 0 along the straight edges.
+            let beyond = |p: u32, size: u32| {
+                let p = p as f32 + 0.5;
+                (r - p).max(p - (size as f32 - r)).max(0.0)
+            };
+            let distance = beyond(px, w).hypot(beyond(py, h));
+            let cover = (r - distance + 0.5).clamp(0.0, 1.0);
+            let [red, green, blue, alpha] = color;
+            let source = Rgba([red, green, blue, (alpha as f32 * cover) as u8]);
+            image::Pixel::blend(image.get_pixel_mut(x + px, y + py), &source);
+        }
+    }
+}

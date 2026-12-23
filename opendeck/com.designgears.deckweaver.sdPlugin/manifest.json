@@ -42,7 +42,7 @@
       "PropertyInspectorPath": "propertyInspector/button.html"
     },
     {
-      "Icon": "icons/button",
+      "Icon": "icons/switch",
       "Name": "DeckWeaver Output Switch",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
@@ -52,7 +52,7 @@
       "PropertyInspectorPath": "propertyInspector/sourceSwitch.html"
     },
     {
-      "Icon": "icons/button",
+      "Icon": "icons/switch",
       "Name": "DeckWeaver Input Switch",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
@@ -62,7 +62,7 @@
       "PropertyInspectorPath": "propertyInspector/physicalSourceSwitch.html"
     },
     {
-      "Icon": "icons/button",
+      "Icon": "icons/route",
       "Name": "DeckWeaver Route Toggle",
       "States": [{ "Image": "actionDefaultImage" }],
       "Controllers": ["Keypad"],
