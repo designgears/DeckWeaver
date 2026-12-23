@@ -1385,6 +1385,8 @@ class _HardwareSwitchButtonAction(ButtonAction):
     and English fallbacks, and which core call does the switch.
     """
 
+    IS_INPUT = False
+
     # Locale key prefix and fallbacks for the PipeWeaver device picker...
     DEVICE_KEY = ""
     DEVICE_TITLE = ""
@@ -1477,7 +1479,9 @@ class _HardwareSwitchButtonAction(ButtonAction):
 
     def _build_config(self) -> ActionConfig:
         config = super()._build_config()
-        config.button_overlay = False
+        config.use_hardware_switch(
+            self.IS_INPUT, self._hardware_device_description, self._hardware_device_node_id
+        )
         return config
 
     def _populate_output_device_list(self):
@@ -1542,6 +1546,8 @@ class _HardwareSwitchButtonAction(ButtonAction):
         if self.source_expander is not None:
             self.source_expander.set_subtitle(self._hardware_device_subtitle())
 
+        self._update_config()
+
     def _on_output_expander_expanded(self, expander: Adw.ExpanderRow, _):
         if expander.get_expanded():
             self._populate_output_device_list()
@@ -1591,6 +1597,7 @@ class SourceSwitchButtonAction(_HardwareSwitchButtonAction):
 class PhysicalSourceSwitchButtonAction(_HardwareSwitchButtonAction):
     """Button that switches a hardware input source to a selected physical device."""
 
+    IS_INPUT = True
     DEVICE_KEY = "ui.input_device"
     DEVICE_TITLE = "Hardware Input Device"
     DEVICE_NONE = "No hardware input selected"

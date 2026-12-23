@@ -9,8 +9,8 @@ use deckweaver_core::{
     CLIP_SECONDS, action_dimensions as core_action_dimensions, ActionConfig as CoreActionConfig,
     ActionType as CoreActionType, ControllerKind, DeckWeaverCore as CoreEngine,
     Device as CoreDevice, DeviceType as CoreDeviceType, FilterChange, FilterKind,
-    HardwareDevice as CoreHardwareDevice, Role, SOUND_EXTENSIONS, SoundDevice, SoundSettings, Trim,
-    TrimCursor, TrimEditor as CoreTrimEditor, TrimKey, TrimRequest, VERSION, folder_path,
+    HardwareDevice as CoreHardwareDevice, Role, SOUND_EXTENSIONS, SavedHardware, SoundDevice, SoundSettings,
+    Trim, TrimCursor, TrimEditor as CoreTrimEditor, TrimKey, TrimRequest, VERSION, folder_path,
 };
 use parking_lot::Mutex;
 use pyo3::basic::CompareOp;
@@ -171,9 +171,15 @@ impl ActionConfig {
         self.inner.icon_path = value;
     }
 
-    #[setter]
-    fn set_button_overlay(&mut self, value: bool) {
-        self.inner.button_overlay = value;
+    /// Show the hardware device a key moves `device_id` to, and whether it is there.
+    fn use_hardware_switch(
+        &mut self,
+        is_input: bool,
+        description: Option<String>,
+        node_id: Option<u32>,
+    ) {
+        self.inner.role = Role::Switch { is_input };
+        self.inner.hardware = SavedHardware::new(description, node_id);
     }
 
     /// Route toggle: the target whose route from `device_id` the key flips. Send app: the channel

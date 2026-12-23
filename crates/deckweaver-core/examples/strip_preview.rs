@@ -9,9 +9,9 @@
 //! ```
 
 use deckweaver_core::{
-    ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, KEY_ICON_RATIO,
-    KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams, SliderHalf,
-    SliderRenderer, load_icon_to_png_bytes,
+    ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, HardwareState,
+    KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
+    SliderHalf, SliderRenderer, load_icon_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 
@@ -267,13 +267,18 @@ fn key_states() -> Vec<(KeyKind, RenderParams)> {
         ..route.clone()
     };
     let switch = RenderParams {
-        name: "Headphones (USB Audio)".into(),
+        name: "Headphones".into(),
+        subtitle: Some("USB-C Audio Adapter".into()),
         is_source: false,
         device_color: None,
         ..base.clone()
     };
     let switch_muted = RenderParams {
         muted: true,
+        ..switch.clone()
+    };
+    let switch_long = RenderParams {
+        subtitle: Some("Starship/Matisse HD Audio Controller".into()),
         ..switch.clone()
     };
     vec![
@@ -283,8 +288,10 @@ fn key_states() -> Vec<(KeyKind, RenderParams)> {
         (KeyKind::Mute, muted.clone()),
         (KeyKind::Route, route),
         (KeyKind::Route, route_off),
-        (KeyKind::Switch, switch),
-        (KeyKind::Switch, switch_muted),
+        (KeyKind::Switch(HardwareState::InUse), switch.clone()),
+        (KeyKind::Switch(HardwareState::InUse), switch_muted),
+        (KeyKind::Switch(HardwareState::Available), switch),
+        (KeyKind::Switch(HardwareState::Unplugged), switch_long),
         (KeyKind::VolumeUp, muted),
     ]
 }

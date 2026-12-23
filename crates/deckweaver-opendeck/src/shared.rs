@@ -5,8 +5,8 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use deckweaver_core::{
     ActionConfig, ActionType, ControllerKind, DeckWeaverCore, DeviceType as CoreDeviceType,
-    FOCUSED_DEVICE_ID, FilterKind, Role, SoundDevice, SoundSettings, action_dimensions,
-    populate_common_fields,
+    FOCUSED_DEVICE_ID, FilterKind, Role, SavedHardware, SoundDevice, SoundSettings,
+    action_dimensions, populate_common_fields,
 };
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
@@ -137,9 +137,6 @@ pub struct ActionSettings {
     pub swap_press_and_tap: Option<bool>,
     /// Clip and sound actions only.
     pub sound: Option<SoundSettings>,
-    /// Set for the renderer by [`ActionSettings::as_switch_key`], never stored.
-    #[serde(skip)]
-    pub is_switch_key: bool,
     /// Set for the renderer by the action, never stored.
     #[serde(skip)]
     pub role: Role,
@@ -164,14 +161,6 @@ impl ActionSettings {
     /// of 0 makes the shared button renderer draw it without a +/- symbol.
     pub fn as_toggle_key(&self) -> Self {
         self.with_volume_step(0)
-    }
-
-    /// Settings for the output/input switches, which change neither volume nor mute.
-    pub fn as_switch_key(&self) -> Self {
-        Self {
-            is_switch_key: true,
-            ..self.as_toggle_key()
-        }
     }
 
     /// The app a send key moves. Until one is chosen, the one in use.
@@ -309,8 +298,11 @@ fn build_config(
 
     // The update loop clears the key's title, so the name is ours to draw.
     config.show_name = true;
-    config.button_overlay = !settings.is_switch_key;
     config.role = settings.role;
+    config.hardware = SavedHardware::new(
+        settings.hardware_device_description.clone(),
+        settings.hardware_device_node_id,
+    );
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
     if matches!(settings.role, Role::Clip | Role::Sound | Role::Clips) {
@@ -528,8 +520,6 @@ mod tests {
     fn toggle_keys_render_without_a_volume_symbol() {
         assert_eq!(with_step(None).as_toggle_key().volume_step, Some(0));
         assert_eq!(with_step(Some(7)).as_toggle_key().volume_step, Some(0));
-        let switch = with_step(None).as_switch_key();
-        assert_eq!((switch.volume_step, switch.is_switch_key), (Some(0), true));
     }
 
     #[test]

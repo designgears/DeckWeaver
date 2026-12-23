@@ -136,6 +136,67 @@ pub struct HardwareDevice {
     pub attachment_index: Option<usize>,
 }
 
+/// A hardware device as an action's settings name it.
+///
+/// PipeWire hands out node ids anew on every start and replug, so the description is what
+/// identifies it. The id only picks between devices sharing a description, or stands on its own
+/// when no description was saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedHardware {
+    pub description: Option<String>,
+    pub node_id: Option<u32>,
+}
+
+impl SavedHardware {
+    /// `None` when neither is set, i.e. no device has been chosen.
+    pub fn new(description: Option<String>, node_id: Option<u32>) -> Option<Self> {
+        let description = description.filter(|text| !text.is_empty());
+        (description.is_some() || node_id.is_some()).then_some(Self {
+            description,
+            node_id,
+        })
+    }
+}
+
+/// What a switch key's hardware device is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum HardwareState {
+    /// The channel is on it.
+    InUse,
+    /// Connected, for the key to switch to.
+    Available,
+    #[default]
+    Unplugged,
+}
+
+/// The part of a hardware description that tells the device from others, for a small key: the
+/// monitor behind an HDMI output, else everything but the audio profile.
+pub fn short_hardware_name(description: &str) -> &str {
+    let description = description.trim();
+    if let Some((_, monitor)) = description
+        .strip_suffix(']')
+        .and_then(|text| text.rsplit_once('['))
+        && !monitor.trim().is_empty()
+    {
+        return monitor.trim();
+    }
+    let profile = [
+        " Analog Stereo",
+        " Analog Surround",
+        " Analog Mono",
+        " Digital Stereo",
+        " Digital Surround",
+    ]
+    .iter()
+    .find_map(|profile| description.rfind(profile))
+    .or_else(|| description.strip_suffix(" Mono").map(str::len))
+    .or_else(|| description.strip_suffix(" Stereo").map(str::len));
+    match profile {
+        Some(end) if end > 0 => description[..end].trim_end(),
+        _ => description,
+    }
+}
+
 /// The parts of PipeWeaver's `AudioConfiguration` that are used here.
 ///
 /// PipeWeaver's own type requires every field it knows, so reading a status with it only works when
@@ -292,20 +353,26 @@ impl Status {
         let (id, device) = match device_id.strip_prefix(HARDWARE_DEVICE_PREFIX) {
             Some(name) => {
                 let devices = &self.audio.devices[hardware];
-                let named = |device: &&PipeweaverPhysicalDevice| device.name.as_deref() == Some(name);
-                let described =
-                    |device: &&PipeweaverPhysicalDevice| device.description.as_deref() == Some(name);
+                let named =
+                    |device: &&PipeweaverPhysicalDevice| device.name.as_deref() == Some(name);
+                let described = |device: &&PipeweaverPhysicalDevice| {
+                    device.description.as_deref() == Some(name)
+                };
                 let found = devices
                     .iter()
                     .find(named)
                     .or_else(|| devices.iter().find(described))?;
-                let label = found.description.clone().or_else(|| found.name.clone());
+                let label = found.description.as_deref().or(found.name.as_deref());
                 let device_type = if is_input {
                     DeviceType::Source
                 } else {
                     DeviceType::Target
                 };
-                let device = Device::plain(device_id, label.unwrap_or_default(), device_type);
+                let device = Device::plain(
+                    device_id,
+                    short_hardware_name(label.unwrap_or_default()).to_string(),
+                    device_type,
+                );
                 (found.id, device)
             }
             None => (
@@ -418,6 +485,45 @@ impl Status {
             .iter()
             .find(|d| d.node_id == node_id)
             .and_then(|d| d.name.clone().or_else(|| d.description.clone()))
+    }
+
+    /// The name of a switch key's hardware, and whether `device_id` is on it.
+    pub fn switch_hardware(
+        &self,
+        device_id: &str,
+        saved: &SavedHardware,
+        is_input: bool,
+    ) -> (String, HardwareState) {
+        let (hardware, attached) = if is_input {
+            (
+                PipeweaverDeviceType::Source,
+                self.get_attached_input_hardware_devices(device_id),
+            )
+        } else {
+            (
+                PipeweaverDeviceType::Target,
+                self.get_attached_output_hardware_devices(device_id),
+            )
+        };
+        let connected = self
+            .resolve_hardware_node(saved.description.as_deref(), saved.node_id, is_input)
+            .and_then(|id| {
+                self.audio.devices[hardware]
+                    .iter()
+                    .find(|d| d.node_id == id)
+            });
+        let state = match connected {
+            None => HardwareState::Unplugged,
+            Some(found) if attached.iter().any(|d| d.node_id == Some(found.node_id)) => {
+                HardwareState::InUse
+            }
+            Some(_) => HardwareState::Available,
+        };
+        let name = connected
+            .and_then(|found| found.description.as_deref().or(found.name.as_deref()))
+            .or(saved.description.as_deref())
+            .unwrap_or("Unknown device");
+        (short_hardware_name(name).to_string(), state)
     }
 
     pub fn get_attached_output_hardware_devices(&self, target_id: &str) -> Vec<HardwareDevice> {
@@ -882,6 +988,76 @@ mod tests {
     }
 
     #[test]
+    fn hardware_names_keep_what_tells_devices_apart() {
+        for (description, short) in [
+            ("USB-C Audio Adapter Analog Stereo", "USB-C Audio Adapter"),
+            ("Elgato Wave 3 Mono", "Elgato Wave 3"),
+            (
+                "HD Audio Digital Stereo (HDMI) [Dell AW3423DW]",
+                "Dell AW3423DW",
+            ),
+            ("HD Audio Digital Surround 5.1 (HDMI 2)", "HD Audio"),
+            (
+                "Ryzen Audio Digital Microphone",
+                "Ryzen Audio Digital Microphone",
+            ),
+            ("Headset []", "Headset []"),
+            ("Mono", "Mono"),
+            ("", ""),
+        ] {
+            assert_eq!(short_hardware_name(description), short);
+        }
+    }
+
+    #[test]
+    fn a_switch_key_knows_whether_its_hardware_is_in_use() {
+        let node = |node_id: u32, name: &str| PipeweaverPhysicalDevice {
+            node_id,
+            description: Some(name.to_string()),
+            ..Default::default()
+        };
+        let mut status = Status::default();
+        status.audio.devices[PipeweaverDeviceType::Target] =
+            vec![node(50, "Speakers Analog Stereo"), node(60, "Headset")];
+        let mut channel = PhysicalTargetDevice::default();
+        channel.description.id = PHONES.parse().unwrap();
+        channel.attached_devices = vec![PhysicalDeviceDescriptor {
+            name: None,
+            description: Some("Headset".to_string()),
+        }];
+        status.audio.profile.devices.targets.physical_devices = vec![channel];
+
+        let check = |description: Option<&str>, node_id, is_input| {
+            let saved = SavedHardware::new(description.map(str::to_string), node_id).unwrap();
+            status.switch_hardware(PHONES, &saved, is_input)
+        };
+        let is = |name: &str, state| (name.to_string(), state);
+        assert_eq!(
+            check(Some("Headset"), Some(50), false),
+            is("Headset", HardwareState::InUse),
+            "found by description, not by an old node id"
+        );
+        assert_eq!(
+            check(Some("Speakers Analog Stereo"), None, false),
+            is("Speakers", HardwareState::Available)
+        );
+        assert_eq!(
+            check(Some("Buds Mono"), Some(60), false),
+            is("Buds", HardwareState::Unplugged)
+        );
+        assert_eq!(
+            check(None, Some(60), false),
+            is("Headset", HardwareState::InUse)
+        );
+        assert_eq!(check(None, Some(99), false).1, HardwareState::Unplugged);
+        assert_eq!(
+            check(Some("Headset"), None, true).1,
+            HardwareState::Unplugged
+        );
+        assert_eq!(SavedHardware::new(Some(String::new()), None), None);
+    }
+
+    #[test]
     fn an_app_is_matched_by_its_streams() {
         let mut status = Status::default();
         status.audio.applications = serde_json::from_value(json!({
@@ -894,7 +1070,10 @@ mod tests {
         let vesktop = ("vesktop (deleted)".to_string(), "Chromium".to_string());
 
         let route = status.app_route(&[Some(320), Some(321)]);
-        assert_eq!((route.apps, route.unlisted), (vec![vesktop.clone()], vec![]));
+        assert_eq!(
+            (route.apps, route.unlisted),
+            (vec![vesktop.clone()], vec![])
+        );
         // A recording stream is not something to send to a channel.
         let route = status.app_route(&[Some(400), Some(320), None]);
         assert_eq!((route.apps, route.unlisted), (vec![vesktop], vec![0, 2]));

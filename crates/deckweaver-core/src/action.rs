@@ -1,5 +1,5 @@
 use crate::clips::{SoundSettings, SoundView};
-use crate::devices::{Device, DeviceType};
+use crate::devices::{Device, DeviceType, HardwareState, SavedHardware};
 use crate::filters::{FilterKind, FilterView};
 use crate::meter::{Meter, segments_lit};
 use crate::render::Notice;
@@ -19,11 +19,13 @@ pub enum ActionType {
 /// What an action is for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Role {
-    /// Volume and mute, and on a key also the route toggle and the hardware switches.
+    /// Volume and mute, and on a key also the route toggle.
     #[default]
     Volume,
     /// Key: moves the app in `device_id` to the channel in `route_target_id`.
     SendApp,
+    /// Key: moves the PipeWeaver device in `device_id` to `hardware`.
+    Switch { is_input: bool },
     /// Key: makes `device_id` the system's default output or input.
     DefaultDevice { is_input: bool },
     /// A PipeWeaver filter on `device_id`.
@@ -54,9 +56,6 @@ pub struct ActionConfig {
     pub is_top: bool,
     pub icon_png: Option<Arc<[u8]>>,
     pub icon_path: Option<String>,
-    /// Buttons only: off for a key that is neither a volume nor a mute key, i.e. the output and
-    /// input switches.
-    pub button_overlay: bool,
     /// Buttons and sliders: draw the device name on the key. Off when the host lays its own label
     /// over it. The encoder strip always shows the name.
     pub show_name: bool,
@@ -75,7 +74,12 @@ pub struct ActionConfig {
     /// renders as a toggle that reads muted while the route is off. For [`Role::SendApp`], the
     /// channel the app goes to.
     pub route_target_id: Option<String>,
-    /// Populated by the render loop: a second line under the name, such as the route's target.
+    /// The device of [`Role::Switch`].
+    pub hardware: Option<SavedHardware>,
+    /// Populated by the render loop for [`Role::Switch`].
+    pub hardware_state: HardwareState,
+    /// Populated by the render loop: a second name, such as the route's target or the hardware of
+    /// [`Role::Switch`].
     pub subtitle: Option<String>,
     /// Populated by the render loop: how the filter of [`Role::Filter`] is set.
     pub filter: Option<FilterView>,
@@ -106,7 +110,6 @@ impl ActionConfig {
             is_top: true,
             icon_png: None,
             icon_path: None,
-            button_overlay: true,
             show_name: false,
             source_mix_b: false,
             mute_profile_index: 0,
@@ -116,6 +119,8 @@ impl ActionConfig {
             routed_to: None,
             app_icon_path: None,
             route_target_id: None,
+            hardware: None,
+            hardware_state: HardwareState::default(),
             subtitle: None,
             filter: None,
             sound: None,
@@ -322,10 +327,10 @@ impl ActionState {
         self.config.meters_enabled.hash(&mut hasher);
         self.config.orientation.hash(&mut hasher);
         self.config.is_top.hash(&mut hasher);
-        self.config.button_overlay.hash(&mut hasher);
         self.config.show_name.hash(&mut hasher);
         self.config.role.hash(&mut hasher);
         self.config.subtitle.hash(&mut hasher);
+        self.config.hardware_state.hash(&mut hasher);
         self.config.filter.hash(&mut hasher);
         self.config.problem.hash(&mut hasher);
         self.config.sound_view.hash(&mut hasher);
@@ -473,7 +478,11 @@ mod tests {
         use crate::devices::DeviceColor;
         let mut state = ActionState::new(config());
         let mut dev = device("Chat");
-        dev.color = Some(DeviceColor { red: 40, green: 160, blue: 220 });
+        dev.color = Some(DeviceColor {
+            red: 40,
+            green: 160,
+            blue: 220,
+        });
         state.device = Some(dev.clone());
         assert!(state.needs_render());
         assert!(!state.needs_render());
@@ -481,7 +490,11 @@ mod tests {
         let base_hash = state.base_hash();
         *state.cached_base.write() = Some(base_render(base_hash));
 
-        dev.color = Some(DeviceColor { red: 220, green: 40, blue: 40 });
+        dev.color = Some(DeviceColor {
+            red: 220,
+            green: 40,
+            blue: 40,
+        });
         state.device = Some(dev);
         assert!(state.needs_render());
         assert!(state.cached_base_for(state.base_hash()).is_none());

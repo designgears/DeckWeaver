@@ -1016,6 +1016,18 @@ fn refresh_action(
             let filter = kind.label();
             (Some(filter.to_string()), format!("{}\n{filter}", device.name))
         }
+        Role::Switch { is_input } => {
+            let (hardware, hardware_state) = status
+                .zip(state.config.hardware.as_ref())
+                .map(|(status, saved)| status.switch_hardware(&device.id, saved, is_input))
+                .unzip();
+            state.config.hardware_state = hardware_state.unwrap_or_default();
+            let label = match &hardware {
+                Some(hardware) => format!("{hardware}\n{}", device.name),
+                None => device.name.clone(),
+            };
+            (hardware, label)
+        }
         _ => {
             let target_type = if role == Role::SendApp {
                 DeviceType::Source
@@ -1168,7 +1180,12 @@ fn render_task(
     }
     let is_app = config.is_app_action();
     let sends_app = config.role == Role::SendApp;
-    let is_set_up = config.device_id.is_some() && !(sends_app && config.route_target_id.is_none());
+    let is_set_up = config.device_id.is_some()
+        && match config.role {
+            Role::SendApp => config.route_target_id.is_some(),
+            Role::Switch { .. } => config.hardware.is_some(),
+            _ => true,
+        };
 
     // Each action is gated on the backend it actually talks to, so a dead PipeWeaver connection
     // does not blank the app actions (and vice versa).
@@ -1219,13 +1236,13 @@ fn render_device(
         ActionType::Button => {
             let kind = match (config.role, config.volume_step) {
                 (Role::SendApp, _) => KeyKind::SendApp,
+                (Role::Switch { .. }, _) => KeyKind::Switch(config.hardware_state),
                 (Role::DefaultDevice { is_input }, _) => KeyKind::DefaultDevice { is_input },
                 (Role::Filter(FilterKind::Gain), step) if step > 0 => KeyKind::GainUp,
                 (Role::Filter(FilterKind::Gain), step) if step < 0 => KeyKind::GainDown,
                 (Role::Filter(_), _) => KeyKind::Filter,
                 // Drawn by `render_sound`, as they have no device to get here with.
                 (Role::Clip | Role::Sound | Role::Clips, _) => return None,
-                (Role::Volume, _) if !config.button_overlay => KeyKind::Switch,
                 (Role::Volume, _) if config.route_target_id.is_some() => KeyKind::Route,
                 (Role::Volume, 0) => KeyKind::Mute,
                 (Role::Volume, 1..) => KeyKind::VolumeUp,

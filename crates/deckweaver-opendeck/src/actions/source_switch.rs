@@ -2,7 +2,7 @@ use openaction::*;
 
 use super::{DeckAction, Inspector};
 use crate::shared::ActionSettings;
-use deckweaver_core::ActionType;
+use deckweaver_core::{ActionType, Role};
 
 pub struct SourceSwitchAction;
 
@@ -13,7 +13,10 @@ impl DeckAction for SourceSwitchAction {
     const INSPECTOR: Inspector = Inspector::Devices;
 
     fn render_settings(settings: &ActionSettings) -> ActionSettings {
-        settings.as_switch_key()
+        ActionSettings {
+            role: Role::Switch { is_input: false },
+            ..settings.clone()
+        }
     }
 
     async fn key_up(
