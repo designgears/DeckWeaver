@@ -5,7 +5,9 @@ use super::glyphs::Glyph;
 use super::text::{Align, TextStyle, Weight};
 use super::theme;
 use crate::action::CachedIcon;
+use crate::devices::HardwareState;
 use crate::filters::FilterKind;
+use image::imageops;
 use tiny_skia::Pixmap;
 
 /// Box a key's icon is fitted into, as a fraction of the key.
@@ -21,8 +23,8 @@ pub enum KeyKind {
     Mute,
     /// Turns the route from one source into one target on and off.
     Route,
-    /// Moves a PipeWeaver device to other hardware.
-    Switch,
+    /// Moves a PipeWeaver device to the hardware named in the subtitle.
+    Switch(HardwareState),
     /// Moves an app to a channel. Reads "muted" until it plays there.
     SendApp,
     /// Makes a device the system's default. Reads "muted" while it isn't.
@@ -52,7 +54,7 @@ impl ButtonRenderer {
     ) -> Option<(Vec<u8>, u32, u32)> {
         let pixmap = with_shadow(self.size, self.size, |pixmap| {
             if params.show_name {
-                self.draw_name(pixmap, params);
+                self.draw_name(pixmap, kind, params);
             }
             self.draw_symbol(pixmap, kind, params, icon);
             match kind {
@@ -61,8 +63,18 @@ impl ButtonRenderer {
                 KeyKind::Mute => self.draw_level(pixmap, params),
                 KeyKind::Route if params.muted => self.draw_pill(pixmap, "Off", theme::TRACK),
                 KeyKind::Route => self.draw_pill(pixmap, "On", params.accent_color()),
-                KeyKind::Switch if params.muted => self.draw_pill(pixmap, "Muted", theme::MUTE),
-                KeyKind::Switch => {}
+                KeyKind::Switch(HardwareState::InUse) if params.muted => {
+                    self.draw_pill(pixmap, "Muted", theme::MUTE)
+                }
+                KeyKind::Switch(HardwareState::InUse) => {
+                    self.draw_pill(pixmap, "In use", params.accent_color())
+                }
+                KeyKind::Switch(HardwareState::Available) => {
+                    self.draw_pill(pixmap, "Switch", theme::TRACK)
+                }
+                KeyKind::Switch(HardwareState::Unplugged) => {
+                    self.draw_pill(pixmap, "Unplugged", theme::TRACK)
+                }
                 KeyKind::SendApp if params.muted => self.draw_pill(pixmap, "Send", theme::TRACK),
                 KeyKind::SendApp => self.draw_pill(pixmap, "Playing", params.accent_color()),
                 KeyKind::DefaultDevice { is_input } if params.muted => {
@@ -92,12 +104,12 @@ impl ButtonRenderer {
         value * self.size as f32 / 144.0
     }
 
-    fn draw_name(&self, pixmap: &mut Pixmap, params: &RenderParams) {
+    fn draw_name(&self, pixmap: &mut Pixmap, kind: KeyKind, params: &RenderParams) {
         if self.size < MIN_SIZE_FOR_NAME {
             return;
         }
         let center = self.size as f32 * 0.5;
-        let width = self.size as f32 - self.scaled(16.0);
+        let width = self.name_width();
         let mut line = |text: &str, cy: f32, size: f32, color: Rgba| {
             TextStyle::new(self.scaled(size), Weight::SemiBold, color, Align::Center).draw_fitted(
                 pixmap,
@@ -108,12 +120,44 @@ impl ButtonRenderer {
             );
         };
         match params.subtitle.as_deref() {
+            // The hardware first: it is what tells the switch keys of one channel apart.
+            Some(hardware) if matches!(kind, KeyKind::Switch(_)) => {
+                match self.split_name(hardware) {
+                    Some((first, second)) => {
+                        line(&first, 14.0, 17.0, theme::TEXT_PRIMARY);
+                        line(&second, 32.0, 17.0, theme::TEXT_PRIMARY);
+                        line(&params.name, 51.0, 14.0, theme::TEXT_SECONDARY);
+                    }
+                    None => {
+                        line(hardware, 16.0, 18.0, theme::TEXT_PRIMARY);
+                        line(&params.name, 38.0, 16.0, theme::TEXT_SECONDARY);
+                    }
+                }
+            }
             Some(subtitle) => {
                 line(&params.name, 16.0, 18.0, theme::TEXT_PRIMARY);
                 line(subtitle, 38.0, 16.0, theme::TEXT_SECONDARY);
             }
             None => line(&params.name, 19.0, 20.0, theme::TEXT_PRIMARY),
         }
+    }
+
+    fn name_width(&self) -> f32 {
+        self.size as f32 - self.scaled(16.0)
+    }
+
+    /// A long hardware name in two lines, or `None` if it fits in one.
+    fn split_name(&self, name: &str) -> Option<(String, String)> {
+        let style = |size| {
+            let color = theme::TEXT_PRIMARY;
+            TextStyle::new(self.scaled(size), Weight::SemiBold, color, Align::Center)
+        };
+        if style(16.0).width(name) <= self.name_width() {
+            return None;
+        }
+        let lines = style(17.0).wrap(name, self.name_width());
+        let (first, rest) = lines.split_first()?;
+        (!rest.is_empty()).then(|| (first.clone(), rest.join(" ")))
     }
 
     fn draw_symbol(
@@ -123,12 +167,15 @@ impl ButtonRenderer {
         params: &RenderParams,
         icon: Option<&CachedIcon>,
     ) {
-        // Lower and a little smaller under a second line of text.
+        let is_split = params.show_name
+            && matches!(kind, KeyKind::Switch(_))
+            && (params.subtitle.as_deref()).is_some_and(|name| self.split_name(name).is_some());
+        // Lower and a little smaller under more lines of text.
         let (cy, size) = match kind {
-            KeyKind::Route => (76.0, 56.0),
+            _ if is_split => (81.0, 42.0),
+            KeyKind::Route | KeyKind::Switch(_) => (76.0, 56.0),
             KeyKind::SendApp | KeyKind::Filter => (76.0, 46.0),
             KeyKind::GainUp | KeyKind::GainDown => (72.0, 46.0),
-            KeyKind::Switch if !params.muted => (78.0, 56.0),
             KeyKind::DefaultDevice { .. } => (66.0, 52.0),
             _ => (62.0, 56.0),
         };
@@ -143,7 +190,8 @@ impl ButtonRenderer {
                 KeyKind::Mute => (Glyph::Speaker, theme::TEXT_PRIMARY),
                 KeyKind::Route if params.muted => (Glyph::RouteOff, theme::TEXT_SECONDARY),
                 KeyKind::Route => (Glyph::Route, accent),
-                KeyKind::Switch => (Glyph::Switch, accent),
+                KeyKind::Switch(HardwareState::InUse) => (Glyph::Switch, accent),
+                KeyKind::Switch(_) => (Glyph::Switch, theme::TEXT_SECONDARY),
                 KeyKind::SendApp | KeyKind::DefaultDevice { .. } => {
                     let glyph = match kind {
                         KeyKind::SendApp => Glyph::Send,
@@ -171,10 +219,18 @@ impl ButtonRenderer {
 
         let dimmed = match kind {
             KeyKind::Mute | KeyKind::Route | KeyKind::DefaultDevice { .. } => params.muted,
+            KeyKind::Switch(state) => state != HardwareState::InUse,
             KeyKind::Filter => params.is_off() && params.filter_kind() != Some(FilterKind::Bleep),
             _ => false,
         };
-        draw_image(pixmap, &icon.rgba8, center, if dimmed { 0.4 } else { 1.0 });
+        let is_switch = matches!(kind, KeyKind::Switch(_));
+        let smaller = is_switch.then(|| {
+            let side = |side: u32| (side * 4 / 5).max(1);
+            let size = (side(icon.width), side(icon.height));
+            imageops::resize(&icon.rgba8, size.0, size.1, imageops::FilterType::Triangle)
+        });
+        let image = smaller.as_ref().unwrap_or(&icon.rgba8);
+        draw_image(pixmap, image, center, if dimmed { 0.4 } else { 1.0 });
         let (glyph, fill) = match kind {
             KeyKind::VolumeUp => (Glyph::Plus, accent),
             KeyKind::VolumeDown => (Glyph::Minus, accent),
@@ -183,7 +239,10 @@ impl ButtonRenderer {
             KeyKind::SendApp => (Glyph::Send, accent),
             KeyKind::GainUp => (Glyph::GainUp, accent),
             KeyKind::GainDown => (Glyph::GainDown, accent),
-            KeyKind::Route | KeyKind::Switch | KeyKind::DefaultDevice { .. } | KeyKind::Filter => {
+            KeyKind::Route
+            | KeyKind::Switch(_)
+            | KeyKind::DefaultDevice { .. }
+            | KeyKind::Filter => {
                 return;
             }
         };

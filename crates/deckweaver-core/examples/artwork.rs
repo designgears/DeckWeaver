@@ -8,9 +8,9 @@
 
 use deckweaver_core::{
     ButtonRenderer, CachedIcon, ENCODER_STRIP_HEIGHT, ENCODER_STRIP_WIDTH, FilterKind, FilterView,
-    KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams, Role,
-    SliderHalf, SliderRenderer, Sound, SoundView, Tone, Trim, TrimEditor, TrimRequest, WINDOW_SIZE,
-    render_sound, svg_data_to_png_bytes,
+    HardwareState, KEY_ICON_RATIO, KEYPAD_SIZE, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice,
+    RenderParams, Role, SliderHalf, SliderRenderer, Sound, SoundView, Tone, Trim, TrimEditor,
+    TrimRequest, WINDOW_SIZE, render_sound, svg_data_to_png_bytes,
 };
 use image::{Rgba, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -179,6 +179,10 @@ fn main() {
         muted: true,
         ..voice.clone()
     };
+    let on = |channel: &RenderParams, hardware: &str| RenderParams {
+        subtitle: Some(hardware.into()),
+        ..channel.clone()
+    };
     let route_off = RenderParams {
         muted: true,
         ..route.clone()
@@ -249,8 +253,27 @@ fn main() {
         ),
         ("route-on", single(KeyKind::Route, &route)),
         ("route-off", single(KeyKind::Route, &route_off)),
-        ("switch-output", single(KeyKind::Switch, &headphones)),
-        ("switch-input", single(KeyKind::Switch, &microphone)),
+        (
+            "switch-output",
+            single(
+                KeyKind::Switch(HardwareState::InUse),
+                &on(&headphones, "USB Headset"),
+            ),
+        ),
+        (
+            "switch-output-other",
+            single(
+                KeyKind::Switch(HardwareState::Available),
+                &on(&headphones, "Desk Speakers"),
+            ),
+        ),
+        (
+            "switch-input",
+            single(
+                KeyKind::Switch(HardwareState::Unplugged),
+                &on(&microphone, "Webcam Mic"),
+            ),
+        ),
         ("send", single(KeyKind::SendApp, &send(true))),
         ("send-there", single(KeyKind::SendApp, &send(false))),
         (

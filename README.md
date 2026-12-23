@@ -122,11 +122,11 @@ On a dial, turn to change the amount, and press or tap to switch the filter on o
 
 #### Switch devices
 
-| Output | Input |
-|:---:|:---:|
-| <img src="docs/images/deck/switch-output.png" width="110" alt="Output switch key for Headphones" /> | <img src="docs/images/deck/switch-input.png" width="110" alt="Input switch key for Microphone" /> |
+| In use | Ready to switch to | Not connected |
+|:---:|:---:|:---:|
+| <img src="docs/images/deck/switch-output.png" width="110" alt="Output switch key: Headphones are on the USB Headset" /> | <img src="docs/images/deck/switch-output-other.png" width="110" alt="Output switch key: move Headphones to the Desk Speakers" /> | <img src="docs/images/deck/switch-input.png" width="110" alt="Input switch key: the Webcam Mic for Microphone is unplugged" /> |
 
-Each key moves a PipeWeaver hardware channel to one physical device and disconnects whatever it was using before. Make one key for your speakers and one for your headset to swap between them.
+Each key moves a PipeWeaver hardware channel to one physical device and disconnects whatever it was using before. Make one key for your speakers and one for your headset to swap between them. The key shows the device it switches to, with the channel under it, and lights up while the channel is on that device.
 
 The device is remembered by name, so the key still works after a reboot or after you plug the device back in.
 
