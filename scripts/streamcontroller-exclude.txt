@@ -12,6 +12,8 @@ __pycache__
 build.sh
 release.sh
 scripts
+docs
+store/artwork
 out
 Cargo.toml
 Cargo.lock

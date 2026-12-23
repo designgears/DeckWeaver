@@ -26,8 +26,7 @@ impl DeckAction for KnobAction {
         // Clamped before narrowing: a fast spin (20% x 7 detents) would otherwise wrap past
         // i8::MAX and turn a big volume-up into a volume-down. 100 covers the whole range anyway.
         let delta = (step * ticks).clamp(-100, 100) as i8;
-        let core_arc = crate::shared::core();
-        let core = core_arc.lock();
+        let core = crate::shared::core();
         if settings.device_type.as_deref() == Some("source") {
             core.set_source_volume_relative(device_id, settings.is_mix_b(), delta);
         } else {

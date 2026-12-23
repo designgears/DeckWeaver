@@ -328,6 +328,8 @@ class BaseAction(ActionBase):
     SHOW_METERS_ROW = False
     SHOW_HOLD_REPEAT_ROW = False
     SHOW_VOLUME_ROW = False
+    # The dial's strip has the name in its image; keys leave room for StreamController's label.
+    DRAWS_OWN_LABEL = False
     # A stored device id with no stored type is resolved by the core. When the id matches both a
     # source and a target, this picks the target (the output device switch, whose device always is).
     PREFER_TARGET_DEVICE = False
@@ -605,8 +607,8 @@ class BaseAction(ActionBase):
         GLib.idle_add(update)
 
     def _set_label(self, text: str):
-        """Set the label below the dial (top label for Stream Deck+)"""
-        self.set_top_label(text, font_size=14)
+        """Put the device name at the top of the key"""
+        self.set_top_label("" if self.DRAWS_OWN_LABEL else text, font_size=14)
 
     def _get_selected_source_mix_is_b(self) -> bool:
         return self._source_mix == "B"
@@ -1059,6 +1061,7 @@ class KnobAction(BaseAction):
     """Knob/dial action for volume control"""
 
     ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
     DOUBLE_TAP_WINDOW_MS = 275
     SHOW_METERS_ROW = True
     SHOW_VOLUME_ROW = True
@@ -1278,15 +1281,31 @@ class _HardwareSwitchButtonAction(ButtonAction):
         self._hardware_device_description = settings.get("hardware_device_description")
         self._hardware_device_name = settings.get("hardware_device_name")
 
-        # Resolve node_id from the stored description (which is stable across reboots)
-        if self._hardware_device_description is not None and self._hardware_device_node_id is None:
-            for device in self._hardware_devices():
-                if device.description == self._hardware_device_description:
-                    self._hardware_device_node_id = device.node_id
-                    # Back-fill name if missing
-                    if not self._hardware_device_name and device.name:
-                        self._hardware_device_name = device.name
-                    break
+        self._resolve_hardware_node_id()
+
+    def _resolve_hardware_node_id(self):
+        """Find the selected device's current node id from its description.
+
+        PipeWire hands out node ids anew on every start and replug, and nothing is listed until
+        PipeWeaver has connected, so this also runs on each press rather than only on load.
+        """
+        if self._hardware_device_description is None:
+            return
+        matches = [
+            device for device in self._hardware_devices()
+            if device.description == self._hardware_device_description
+        ]
+        if not matches:
+            self._hardware_device_node_id = None
+            return
+        # Two identical devices share a description; keep the one that was picked.
+        device = next(
+            (d for d in matches if d.node_id == self._hardware_device_node_id), matches[0]
+        )
+        self._hardware_device_node_id = device.node_id
+        # Back-fill name if missing
+        if not self._hardware_device_name and device.name:
+            self._hardware_device_name = device.name
 
     def _hardware_device_subtitle(self) -> str:
         return self._hardware_device_name or self.plugin_base.lm.get(
@@ -1405,6 +1424,7 @@ class _HardwareSwitchButtonAction(ButtonAction):
     def event_callback(self, event: Any, data: Any):
         if event != Input.Key.Events.SHORT_UP:
             return
+        self._resolve_hardware_node_id()
         if not self._device_id or self._hardware_device_node_id is None:
             return
 
@@ -1753,6 +1773,7 @@ class AppKnobAction(AppActionMixin, BaseAction):
     """Per-application volume on a dial."""
 
     ACTION_TYPE = ActionType.knob()
+    DRAWS_OWN_LABEL = True
     SHOW_METERS_ROW = True
     SHOW_VOLUME_ROW = True
     VOLUME_STEP_RANGE = (1, 20)

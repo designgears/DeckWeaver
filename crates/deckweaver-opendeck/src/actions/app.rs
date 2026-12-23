@@ -12,7 +12,7 @@ use deckweaver_core::ActionType;
 
 fn toggle_mute(settings: &ActionSettings) {
     if let Some(device_id) = settings.device_id.as_deref() {
-        crate::shared::core().lock().toggle_app_mute(device_id);
+        crate::shared::core().toggle_app_mute(device_id);
     }
 }
 
@@ -41,9 +41,7 @@ impl DeckAction for AppKnobAction {
     async fn dial_rotate(&self, settings: &ActionSettings, ticks: i16) -> OpenActionResult<()> {
         if let Some(device_id) = settings.device_id.as_deref() {
             let step = settings.knob_volume_step() as i16;
-            crate::shared::core()
-                .lock()
-                .set_app_volume_relative(device_id, step.saturating_mul(ticks));
+            crate::shared::core().set_app_volume_relative(device_id, step.saturating_mul(ticks));
         }
         Ok(())
     }

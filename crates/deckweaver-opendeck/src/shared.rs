@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -7,24 +6,22 @@ use deckweaver_core::{
     action_dimensions, populate_common_fields,
 };
 use image::codecs::png::PngEncoder;
-use image::{ColorType, ImageEncoder, RgbaImage};
+use image::{ColorType, ImageEncoder};
 use once_cell::sync::OnceCell;
 use openaction::{Instance, get_instance};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-static CORE: OnceCell<Arc<Mutex<DeckWeaverCore>>> = OnceCell::new();
+static CORE: OnceCell<DeckWeaverCore> = OnceCell::new();
 
-pub fn core() -> Arc<Mutex<DeckWeaverCore>> {
+/// The engine, started on first use.
+pub fn core() -> &'static DeckWeaverCore {
     CORE.get_or_init(|| {
-        let mut engine = DeckWeaverCore::new();
+        let engine = DeckWeaverCore::new();
         engine.start();
-        let shared = Arc::new(Mutex::new(engine));
-        spawn_update_loop(shared.clone());
-        shared
+        spawn_update_loop();
+        engine
     })
-    .clone()
 }
 
 fn controller_kind(instance: &Instance) -> ControllerKind {
@@ -40,11 +37,11 @@ pub fn dimensions_for_instance(instance: &Instance, action_type: ActionType) -> 
     action_dimensions(action_type, controller_kind(instance))
 }
 
-fn spawn_update_loop(core: Arc<Mutex<DeckWeaverCore>>) {
+fn spawn_update_loop() {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(33)).await;
-            let updates = core.lock().get_pending_updates();
+            let updates = core().get_pending_updates();
             for (action_id, update) in updates {
                 let Some(instance) = get_instance(action_id).await else {
                     continue;
@@ -57,7 +54,7 @@ fn spawn_update_loop(core: Arc<Mutex<DeckWeaverCore>>) {
                 {
                     if controller_kind(&instance) == ControllerKind::Encoder {
                         // An encoder's LCD strip draws from the layout, fed by setFeedback.
-                        let feedback = json!({"img": data_uri.clone()});
+                        let feedback = json!({"img": data_uri});
                         let _ = instance.set_feedback(&feedback).await;
                     }
                     // Keys draw from the state image, and encoders need it too: setFeedback only
@@ -72,14 +69,11 @@ fn spawn_update_loop(core: Arc<Mutex<DeckWeaverCore>>) {
                     let _ = instance.set_image(Some(data_uri), None).await;
                 }
 
-                // If the label needs updating, do it now. Safe to send unconditionally: a title
-                // only reaches the strip if the layout declares a "title" text item (ours is a
-                // lone pixmap), and only reaches the UI if the state sets ShowTitle (ours is
-                // false), so it never lands on top of the dial the knob renderer already drew.
-                if let Some(label) = update.label {
-                    let _ = instance
-                        .set_title(Some(label.chars().take(25).collect::<String>()), None)
-                        .await;
+                // Both the strip and the keys draw the device name themselves. A key's title is
+                // cleared instead of left alone because older versions put the name there, and
+                // OpenDeck keeps titles in the profile.
+                if update.label.is_some() {
+                    let _ = instance.set_title(Some(String::new()), None).await;
                 }
             }
         }
@@ -87,10 +81,9 @@ fn spawn_update_loop(core: Arc<Mutex<DeckWeaverCore>>) {
 }
 
 fn rgba_to_data_uri(rgba: &[u8], width: u32, height: u32) -> Option<String> {
-    let image = RgbaImage::from_raw(width, height, rgba.to_vec())?;
     let mut png = Vec::new();
     PngEncoder::new(&mut png)
-        .write_image(image.as_raw(), width, height, ColorType::Rgba8.into())
+        .write_image(rgba, width, height, ColorType::Rgba8.into())
         .ok()?;
     Some(format!("data:image/png;base64,{}", STANDARD.encode(png)))
 }
@@ -129,6 +122,9 @@ pub struct ActionSettings {
     /// Knob only. When set, a touch-strip tap toggles mute and a dial press cycles the mute
     /// profile (hold toggles the mix), the reverse of the default. `None` means off.
     pub swap_press_and_tap: Option<bool>,
+    /// Set for the renderer by [`ActionSettings::as_switch_key`], never stored.
+    #[serde(skip)]
+    pub is_switch_key: bool,
 }
 
 impl ActionSettings {
@@ -146,11 +142,18 @@ impl ActionSettings {
         value.clamp(min, max)
     }
 
-    /// Settings for a key that is a toggle rather than a volume step (the output/input switches
-    /// and the route toggle): a step of 0 makes the shared button renderer draw it without a
-    /// +/- symbol.
+    /// Settings for a key that is a toggle rather than a volume step (the route toggle): a step
+    /// of 0 makes the shared button renderer draw it without a +/- symbol.
     pub fn as_toggle_key(&self) -> Self {
         self.with_volume_step(0)
+    }
+
+    /// Settings for the output/input switches, which change neither volume nor mute.
+    pub fn as_switch_key(&self) -> Self {
+        Self {
+            is_switch_key: true,
+            ..self.as_toggle_key()
+        }
     }
 
     /// A copy with `volume_step` resolved, as handed to the renderer.
@@ -257,10 +260,13 @@ fn build_config(
     );
 
     if let Some(slug) = icon_fa {
-        config.icon_png = crate::fa_icons::fa_icon_to_png(slug);
+        config.icon_png = crate::fa_icons::fa_icon_to_png(slug).map(Into::into);
     }
 
-    // Route toggle only; the core draws the key muted-looking while the route is off.
+    // The update loop clears the key's title, so the name is ours to draw.
+    config.show_name = true;
+    config.button_overlay = !settings.is_switch_key;
+    // Route toggle only; the core shows whether the route is on.
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
     if action_type == ActionType::Knob {
@@ -292,8 +298,7 @@ pub fn build_config_for_instance(
 
 pub fn register_instance(instance: &Instance, action_type: ActionType, settings: &ActionSettings) {
     let mut config = build_config_for_instance(instance, action_type, settings);
-    let core_arc = core();
-    let core = core_arc.lock();
+    let core = core();
 
     if config.device_type.is_none()
         && let Some(device_id) = config.device_id.as_deref()
@@ -306,15 +311,25 @@ pub fn register_instance(instance: &Instance, action_type: ActionType, settings:
 
 pub fn update_instance(instance: &Instance, action_type: ActionType, settings: &ActionSettings) {
     let config = build_config_for_instance(instance, action_type, settings);
-    core()
-        .lock()
-        .update_action(&instance.instance_id.to_string(), config);
+    core().update_action(&instance.instance_id.to_string(), config);
+}
+
+/// The output/input switch keys: put the saved hardware device on the saved PipeWeaver device.
+pub fn switch_hardware_device(settings: &ActionSettings, is_input: bool) {
+    let core = core();
+    let node_id = core.resolve_hardware_node(
+        settings.hardware_device_description.as_deref(),
+        settings.hardware_device_node_id,
+        is_input,
+    );
+    if let (Some(device_id), Some(node_id)) = (settings.device_id.as_deref(), node_id) {
+        core.switch_physical_hardware_device(device_id, node_id, is_input);
+    }
 }
 
 pub async fn send_devices(instance: &Instance) -> openaction::OpenActionResult<()> {
     let payload = {
-        let core_arc = core();
-        let core = core_arc.lock();
+        let core = core();
         serde_json::json!({
             "event": "devices",
             "available": core.is_available(),
@@ -334,8 +349,7 @@ pub async fn send_devices(instance: &Instance) -> openaction::OpenActionResult<(
 /// the backend happens to track.
 pub async fn send_apps(instance: &Instance) -> openaction::OpenActionResult<()> {
     let payload = {
-        let core_arc = core();
-        let core = core_arc.lock();
+        let core = core();
         let apps: Vec<serde_json::Value> = core
             .get_apps()
             .into_iter()
@@ -367,9 +381,7 @@ pub async fn send_apps(instance: &Instance) -> openaction::OpenActionResult<()> 
 }
 
 pub fn unregister_instance(instance: &Instance) {
-    core()
-        .lock()
-        .unregister_action(&instance.instance_id.to_string());
+    core().unregister_action(&instance.instance_id.to_string());
 }
 
 pub async fn handle_pi_message(
@@ -433,6 +445,8 @@ mod tests {
     fn toggle_keys_render_without_a_volume_symbol() {
         assert_eq!(with_step(None).as_toggle_key().volume_step, Some(0));
         assert_eq!(with_step(Some(7)).as_toggle_key().volume_step, Some(0));
+        let switch = with_step(None).as_switch_key();
+        assert_eq!((switch.volume_step, switch.is_switch_key), (Some(0), true));
     }
 
     #[test]

@@ -13,7 +13,7 @@ impl DeckAction for PhysicalSourceSwitchAction {
     const INSPECTOR: Inspector = Inspector::Devices;
 
     fn render_settings(settings: &ActionSettings) -> ActionSettings {
-        settings.as_toggle_key()
+        settings.as_switch_key()
     }
 
     async fn key_up(
@@ -21,15 +21,7 @@ impl DeckAction for PhysicalSourceSwitchAction {
         _instance: &Instance,
         settings: &ActionSettings,
     ) -> OpenActionResult<()> {
-        let (Some(source_id), Some(node_id)) = (
-            settings.device_id.as_deref(),
-            settings.hardware_device_node_id,
-        ) else {
-            return Ok(());
-        };
-        crate::shared::core()
-            .lock()
-            .switch_input_hardware_device(source_id, node_id);
+        crate::shared::switch_hardware_device(settings, true);
         Ok(())
     }
 }

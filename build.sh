@@ -115,9 +115,6 @@ if [ "$BUILD_OD" = true ]; then
   cp -r "$SCRIPT_DIR/locales" "$OD_PLUGIN_ROOT/locales"
   # The [[bin]] in crates/deckweaver-opendeck/Cargo.toml; OpenDeck runs it as "deckweaver".
   install -Dm755 "target/$TARGET_SUBDIR/deckweaver-opendeck" "$OD_BIN_DIR/deckweaver"
-  for icon in plugin plugin@2x knob button slider; do
-    cp -f store/Thumbnail.png "$OD_PLUGIN_ROOT/icons/$icon.png"
-  done
 
   # Rebuilt from scratch: zip updates an existing archive in place, which would keep files
   # that have since been removed from the bundle.

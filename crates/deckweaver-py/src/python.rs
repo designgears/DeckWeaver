@@ -422,11 +422,11 @@ impl DeckWeaverCore {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&self) {
         self.inner.start();
     }
 
-    fn stop(&mut self) {
+    fn stop(&self) {
         self.inner.stop();
     }
 

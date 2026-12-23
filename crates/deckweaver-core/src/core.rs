@@ -1,24 +1,28 @@
 use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon};
-use crate::devices::{apply_patch_op, Device, DeviceType, HardwareDevice, Status};
+use crate::devices::{Device, DeviceType, HardwareDevice, Status, apply_patch_op};
+use crate::meter::Meter;
 use crate::render::{
-    pixmap_to_rgba, ButtonRenderer, KnobRenderer, RenderParams, SliderRenderer, KNOB_ICON_SIZE,
+    ButtonRenderer, KEY_ICON_RATIO, KNOB_ICON_SIZE, KeyKind, KnobRenderer, Notice, RenderParams,
+    SliderHalf, SliderRenderer,
 };
 use futures_util::{SinkExt, StreamExt};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const RENDER_INTERVAL: Duration = Duration::from_micros(33333);
 const DEFAULT_HOST: &str = "localhost";
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
-/// Per-device cap on how often a PipeWeaver meter reading is stored (30fps).
-const METER_THROTTLE: Duration = Duration::from_millis(33);
+/// How long a volume just sent to PipeWeaver counts as the device's volume before the status it
+/// reports is trusted again. The echo normally arrives within a few milliseconds.
+const SENT_VOLUME_TTL: Duration = Duration::from_millis(250);
 
 /// The release version, stamped in by build.sh/release.sh (scripts/version.sh: the git tag). A plain
 /// `cargo build` falls back to the crate version, a 0.0.0 placeholder: versions live in tags.
@@ -86,12 +90,17 @@ pub struct PendingUpdate {
     pub image: Option<Vec<u8>>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    image_hash: Option<u64>,
     pub label: Option<String>,
 }
 
+/// The worker threads of a started core. Dropping `stop` is what tells them to finish.
+struct Workers {
+    stop: watch::Sender<()>,
+    threads: Vec<JoinHandle<()>>,
+}
+
 pub struct DeckWeaverCore {
-    running: Arc<AtomicBool>,
+    workers: Mutex<Option<Workers>>,
     service_available: Arc<AtomicBool>,
     status: Arc<RwLock<Option<Status>>>,
     actions: Arc<RwLock<HashMap<String, ActionState>>>,
@@ -108,7 +117,7 @@ pub struct DeckWeaverCore {
 impl DeckWeaverCore {
     pub fn new() -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
+            workers: Mutex::new(None),
             service_available: Arc::new(AtomicBool::new(false)),
             status: Arc::new(RwLock::new(None)),
             actions: Arc::new(RwLock::new(HashMap::new())),
@@ -120,19 +129,30 @@ impl DeckWeaverCore {
         }
     }
 
-    pub fn start(&mut self) {
-        if self.running.swap(true, Ordering::SeqCst) {
+    pub fn start(&self) {
+        let mut workers = self.workers.lock();
+        if workers.is_some() {
             return;
         }
-        self.start_websocket_thread();
-        self.start_meter_thread();
-        self.start_render_thread();
+        let (stop, stopped) = watch::channel(());
+        let threads = vec![
+            self.start_websocket_thread(stopped.clone()),
+            self.start_meter_thread(stopped.clone()),
+            self.start_render_thread(stopped),
+        ];
+        *workers = Some(Workers { stop, threads });
         tracing::info!("DeckWeaverCore started");
     }
 
-    pub fn stop(&mut self) {
-        self.running.store(false, Ordering::SeqCst);
-        self.service_available.store(false, Ordering::SeqCst);
+    /// Stop the worker threads and wait for them, so a later `start` never overlaps them.
+    pub fn stop(&self) {
+        let Some(Workers { stop, threads }) = self.workers.lock().take() else {
+            return;
+        };
+        drop(stop);
+        for thread in threads {
+            let _ = thread.join();
+        }
         tracing::info!("DeckWeaverCore stopped");
     }
 
@@ -144,6 +164,7 @@ impl DeckWeaverCore {
 
     pub fn unregister_action(&self, action_id: &str) {
         self.actions.write().remove(action_id);
+        self.pending_updates.write().remove(action_id);
     }
 
     pub fn update_action(&self, action_id: &str, config: ActionConfig) {
@@ -253,6 +274,18 @@ impl DeckWeaverCore {
     pub fn get_input_hardware_devices(&self) -> Vec<HardwareDevice> {
         self.with_status(Status::get_input_hardware_devices)
             .unwrap_or_default()
+    }
+
+    /// The current node id of a hardware device saved in an action's settings. See
+    /// [`Status::resolve_hardware_node`].
+    pub fn resolve_hardware_node(
+        &self,
+        description: Option<&str>,
+        saved_node_id: Option<u32>,
+        is_input: bool,
+    ) -> Option<u32> {
+        self.with_status(|s| s.resolve_hardware_node(description, saved_node_id, is_input))
+            .flatten()
     }
 
     pub fn get_hardware_device_name(&self, node_id: u32, is_input: bool) -> Option<String> {
@@ -507,162 +540,85 @@ impl DeckWeaverCore {
             .is_some_and(|tx| tx.try_send(cmd).is_ok())
     }
 
-    fn start_websocket_thread(&self) {
-        let running = self.running.clone();
+    fn start_websocket_thread(&self, stopped: watch::Receiver<()>) -> JoinHandle<()> {
         let service_available = self.service_available.clone();
         let status = self.status.clone();
-        let command_tx_holder = self.command_tx.clone();
+        let command_tx = self.command_tx.clone();
 
-        std::thread::Builder::new()
-            .name("deckweaver-ws".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("Failed to create tokio runtime");
+        spawn_async("deckweaver-ws", stopped, async move {
+            let url = format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/api/websocket");
+            // Resets the shared state however the session ends, including being cancelled by a stop.
+            struct Disconnect<'a> {
+                available: &'a AtomicBool,
+                status: &'a RwLock<Option<Status>>,
+                command_tx: &'a RwLock<Option<tokio::sync::mpsc::Sender<Command>>>,
+            }
+            impl Drop for Disconnect<'_> {
+                fn drop(&mut self) {
+                    *self.command_tx.write() = None;
+                    self.available.store(false, Ordering::SeqCst);
+                    *self.status.write() = None;
+                }
+            }
 
-                rt.block_on(async move {
-                    let url = format!("ws://{}:{}/api/websocket", DEFAULT_HOST, DEFAULT_PORT);
-                    let command_id = AtomicU64::new(0);
-
-                    while running.load(Ordering::SeqCst) {
-                        let ws = match connect_async(&url).await {
-                            Ok((ws, _)) => ws,
-                            Err(e) => {
-                                tracing::warn!("WebSocket connection failed: {}", e);
-                                service_available.store(false, Ordering::SeqCst);
-                                *command_tx_holder.write() = None;
-                                tokio::time::sleep(RECONNECT_DELAY).await;
-                                continue;
-                            }
-                        };
-
+            loop {
+                match connect_async(&url).await {
+                    Ok((ws, _)) => {
                         tracing::info!("Connected to PipeWeaver");
+                        let (tx, rx) = tokio::sync::mpsc::channel(32);
+                        *command_tx.write() = Some(tx);
                         service_available.store(true, Ordering::SeqCst);
-                        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(32);
-                        *command_tx_holder.write() = Some(cmd_tx);
-                        let (mut write, mut read) = ws.split();
-
-                        let initial_id = command_id.fetch_add(1, Ordering::SeqCst);
-                        let initial_request = serde_json::json!({
-                            "id": initial_id,
-                            "data": "GetStatus"
-                        });
-                        if let Ok(json) = serde_json::to_string(&initial_request)
-                            && write.send(Message::Text(json.into())).await.is_err()
-                        {
-                            break;
-                        }
-
-                        loop {
-                            tokio::select! {
-                                msg = read.next() => {
-                                    match msg {
-                                        Some(Ok(Message::Text(text))) => {
-                                            handle_ws_message(&text, &status);
-                                        }
-                                        Some(Err(e)) => {
-                                            tracing::warn!("WebSocket error: {}", e);
-                                            break;
-                                        }
-                                        None => break,
-                                        _ => {}
-                                    }
-                                }
-                                cmd = cmd_rx.recv() => {
-                                    let Some(cmd) = cmd else { continue };
-                                    let id = command_id.fetch_add(1, Ordering::SeqCst);
-                                    let Some(json) = build_command(&status, id, cmd) else { continue };
-                                    if write.send(Message::Text(json.into())).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-
-                            if !running.load(Ordering::SeqCst) {
-                                break;
-                            }
-                        }
-
-                        *command_tx_holder.write() = None;
-                        service_available.store(false, Ordering::SeqCst);
-                        *status.write() = None;
-
-                        if running.load(Ordering::SeqCst) {
-                            tokio::time::sleep(RECONNECT_DELAY).await;
+                        let _disconnect = Disconnect {
+                            available: &service_available,
+                            status: &status,
+                            command_tx: &command_tx,
+                        };
+                        if let Err(e) = run_websocket_session(ws, rx, &status).await {
+                            tracing::warn!("WebSocket error: {}", e);
                         }
                     }
-
-                    *command_tx_holder.write() = None;
-                    service_available.store(false, Ordering::SeqCst);
-                });
-            })
-            .expect("Failed to spawn websocket thread");
+                    Err(e) => tracing::warn!("WebSocket connection failed: {}", e),
+                }
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        })
     }
 
-    fn start_meter_thread(&self) {
-        let running = self.running.clone();
+    fn start_meter_thread(&self, stopped: watch::Receiver<()>) -> JoinHandle<()> {
         let meter_data = self.meter_data.clone();
         let actions = self.actions.clone();
 
-        std::thread::Builder::new()
-            .name("deckweaver-meter".into())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("Failed to create tokio runtime");
+        spawn_async("deckweaver-meter", stopped, async move {
+            let url = format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/api/websocket/meter");
 
-                rt.block_on(async move {
-                    let url = format!("ws://{}:{}/api/websocket/meter", DEFAULT_HOST, DEFAULT_PORT);
-                    let mut last_update: HashMap<String, Instant> = HashMap::new();
-
-                    while running.load(Ordering::SeqCst) {
-                        if !any_meters_enabled(&actions) {
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                            continue;
-                        }
-                        let ws = match connect_async(&url).await {
-                            Ok((ws, _)) => ws,
-                            Err(_) => {
-                                tokio::time::sleep(RECONNECT_DELAY).await;
-                                continue;
-                            }
-                        };
-
-                        let (_, mut read) = ws.split();
-                        last_update.clear();
-
-                        while any_meters_enabled(&actions) {
-                            tokio::select! {
-                                msg = read.next() => {
-                                    match msg {
-                                        Some(Ok(Message::Text(text))) => {
-                                            handle_meter_message(&text, &actions, &meter_data, &mut last_update);
-                                        }
-                                        Some(Err(_)) | None => break,
-                                        _ => {}
-                                    }
+            loop {
+                if !any_channel_meters(&actions) {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+                if let Ok((mut ws, _)) = connect_async(&url).await {
+                    while any_channel_meters(&actions) {
+                        tokio::select! {
+                            msg = ws.next() => match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    handle_meter_message(&text, &meter_data);
                                 }
-                                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                                    if !running.load(Ordering::SeqCst) {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        if running.load(Ordering::SeqCst) {
-                            tokio::time::sleep(RECONNECT_DELAY).await;
+                                Some(Ok(_)) => {}
+                                Some(Err(_)) | None => break,
+                            },
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                         }
                     }
-                });
-            })
-            .expect("Failed to spawn meter thread");
+                    // Nothing will update these any more; a level left behind would stay on the
+                    // deck as a frozen meter.
+                    meter_data.write().clear();
+                }
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        })
     }
 
-    fn start_render_thread(&self) {
-        let running = self.running.clone();
+    fn start_render_thread(&self, stopped: watch::Receiver<()>) -> JoinHandle<()> {
         let service_available = self.service_available.clone();
         let status = self.status.clone();
         let actions = self.actions.clone();
@@ -675,73 +631,55 @@ impl DeckWeaverCore {
             .name("deckweaver-render".into())
             .spawn(move || {
                 let mut renderers = Renderers::default();
-                // Tracked as a pair because the two backends come and go independently, and a
-                // change in either has to force a re-render of the actions that depend on it.
-                let mut last_available = (false, false);
+                let mut last_backends = Backends::default();
 
-                while running.load(Ordering::SeqCst) {
+                // The sender is only ever dropped, never sent on, so an error means "stop".
+                while stopped.has_changed().is_ok() {
                     let frame_start = Instant::now();
-                    let pipeweaver_available = service_available.load(Ordering::Relaxed);
-                    let pulse_available = pulse.is_available();
-                    let availability_changed =
-                        (pipeweaver_available, pulse_available) != last_available;
-                    last_available = (pipeweaver_available, pulse_available);
-
-                    let action_ids: Vec<String> = {
-                        let guard = actions.read();
-                        // Peak monitors only run while an app action is actually showing meters.
-                        let wants_app_meters = guard.values().any(|s| {
-                            s.config.meters_enabled
-                                && s.config
-                                    .device_id
-                                    .as_deref()
-                                    .is_some_and(DeckWeaverCore::is_app_device)
-                        });
-                        pulse.set_metering(wants_app_meters);
-                        guard.keys().cloned().collect()
-                    };
 
                     let mut label_updates = Vec::new();
-                    {
-                        let status_guard = status.read();
-                        let mut actions_guard = actions.write();
+                    let backends = {
+                        let status = status.read();
+                        let meter_data = meter_data.read();
+                        let mut actions = actions.write();
 
-                        for action_id in action_ids {
-                            let Some(state) = actions_guard.get_mut(&action_id) else {
-                                continue;
-                            };
-                            if let Some(label) = refresh_action(
-                                state,
-                                status_guard.as_ref(),
-                                &meter_data,
-                                &pulse,
-                                &focus,
-                            ) {
-                                label_updates.push((action_id, label));
+                        // Peak monitors only run while an app action is actually showing meters.
+                        pulse.set_metering(
+                            actions
+                                .values()
+                                .any(|s| s.config.shows_meter() && s.config.is_app_action()),
+                        );
+
+                        for (action_id, state) in actions.iter_mut() {
+                            if let Some(label) =
+                                refresh_action(state, status.as_ref(), &meter_data, &pulse, &focus)
+                            {
+                                label_updates.push((action_id.clone(), label));
                             }
                         }
-                    }
+
+                        Backends {
+                            pipeweaver: service_available.load(Ordering::Relaxed),
+                            pulse: pulse.is_available(),
+                            has_status: status.is_some(),
+                        }
+                    };
                     queue_labels(&pending_updates, label_updates);
 
-                    let tasks: Vec<RenderTask> = {
-                        let guard = actions.read();
-                        guard
-                            .iter()
-                            .filter(|(_, s)| {
-                                if availability_changed {
-                                    s.last_render_hash.store(u64::MAX, Ordering::Relaxed);
-                                }
-                                s.needs_render()
-                            })
-                            .map(|(id, s)| {
-                                RenderTask::snapshot(id, s, pipeweaver_available, pulse_available)
-                            })
-                            .collect()
-                    };
+                    let backends_changed = backends != last_backends;
+                    last_backends = backends;
+
+                    let tasks: Vec<RenderTask> = actions
+                        .read()
+                        .values()
+                        // needs_render() also records the state as drawn, so it always has to run.
+                        .filter(|s| s.needs_render() | backends_changed)
+                        .map(|s| RenderTask::snapshot(s, backends))
+                        .collect();
 
                     for task in tasks {
-                        if let Some(frame) = render_task(&mut renderers, &actions, &status, &task) {
-                            queue_image(&pending_updates, task.action_id, frame);
+                        if let Some(frame) = render_task(&mut renderers, &actions, &task) {
+                            queue_image(&pending_updates, task.config.action_id, frame);
                         }
                     }
 
@@ -751,7 +689,7 @@ impl DeckWeaverCore {
                     }
                 }
             })
-            .expect("Failed to spawn render thread");
+            .expect("Failed to spawn render thread")
     }
 }
 
@@ -764,51 +702,103 @@ impl Drop for DeckWeaverCore {
 /// Raw RGBA bytes plus their width and height, as every renderer returns them.
 type Frame = (Vec<u8>, u32, u32);
 
-fn any_meters_enabled(actions: &RwLock<HashMap<String, ActionState>>) -> bool {
-    actions.read().values().any(|s| s.config.meters_enabled)
+type WebSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Run `task` on its own named thread until it finishes or the core is stopped.
+fn spawn_async(
+    name: &str,
+    mut stopped: watch::Receiver<()>,
+    task: impl Future<Output = ()> + Send + 'static,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to create tokio runtime")
+                .block_on(async move {
+                    tokio::select! {
+                        _ = stopped.changed() => {}
+                        _ = task => {}
+                    }
+                });
+        })
+        .expect("Failed to spawn worker thread")
 }
 
-/// Store one PipeWeaver meter reading, if an action is metering that device, at most once per
-/// `METER_THROTTLE` per device.
-fn handle_meter_message(
-    text: &str,
-    actions: &RwLock<HashMap<String, ActionState>>,
-    meter_data: &RwLock<HashMap<String, u8>>,
-    last_update: &mut HashMap<String, Instant>,
-) {
-    let data = match serde_json::from_str::<Value>(text) {
-        Ok(data) => data,
-        Err(e) => {
-            tracing::warn!(
-                "Failed to parse meter message as JSON: {} (message: {})",
-                e,
-                text.chars().take(200).collect::<String>()
-            );
-            return;
-        }
-    };
-    let (Some(id), Some(percent)) = (
-        data.get("id").and_then(|v| v.as_str()),
-        data.get("percent").and_then(|v| v.as_u64()),
-    ) else {
-        return;
-    };
+/// Mirror PipeWeaver's status and send it commands until the connection ends.
+async fn run_websocket_session(
+    ws: WebSocket,
+    mut commands: tokio::sync::mpsc::Receiver<Command>,
+    status: &RwLock<Option<Status>>,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    let (mut write, mut read) = ws.split();
+    let mut next_id = 0u64;
+    let mut document = StatusDocument::default();
+    let mut sent_volumes = SentVolumes::default();
+    let mut needs_status = true;
 
-    let device_needs_meters = actions
+    loop {
+        if std::mem::take(&mut needs_status) {
+            let request = serde_json::json!({ "id": next_id, "data": "GetStatus" });
+            next_id += 1;
+            write
+                .send(Message::Text(request.to_string().into()))
+                .await?;
+        }
+
+        tokio::select! {
+            msg = read.next() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    needs_status = !document.handle_message(&text, status);
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => return Err(e),
+                None => return Ok(()),
+            },
+            // The sender lives in the core until this session is over, so `None` is not expected.
+            Some(cmd) = commands.recv() => {
+                if let Some(data) = build_command(status, &mut sent_volumes, cmd) {
+                    let request = serde_json::json!({ "id": next_id, "data": data });
+                    next_id += 1;
+                    write.send(Message::Text(request.to_string().into())).await?;
+                }
+            }
+        }
+    }
+}
+
+/// Whether any action shows the level of a PipeWeaver channel. App actions meter through
+/// PulseAudio and need nothing from this feed.
+fn any_channel_meters(actions: &RwLock<HashMap<String, ActionState>>) -> bool {
+    actions
         .read()
         .values()
-        .any(|s| s.config.meters_enabled && s.config.device_id.as_deref() == Some(id));
-    if !device_needs_meters {
-        return;
+        .any(|s| s.config.shows_meter() && !s.config.is_app_action())
+}
+
+/// Store one PipeWeaver meter reading. It sends one per channel every 100ms.
+fn handle_meter_message(text: &str, meter_data: &RwLock<HashMap<String, u8>>) {
+    #[derive(Deserialize)]
+    struct Reading {
+        id: String,
+        percent: u8,
     }
 
-    let now = Instant::now();
-    let should_update = last_update
-        .get(id)
-        .is_none_or(|t| now.duration_since(*t) >= METER_THROTTLE);
-    if should_update {
-        last_update.insert(id.to_string(), now);
-        meter_data.write().insert(id.to_string(), percent as u8);
+    match serde_json::from_str::<Reading>(text) {
+        Ok(Reading { id, percent }) => {
+            meter_data.write().insert(id, percent);
+        }
+        Err(e) => {
+            let preview: String = text.chars().take(200).collect();
+            tracing::warn!(
+                "Failed to parse meter message: {} (message: {})",
+                e,
+                preview
+            );
+        }
     }
 }
 
@@ -817,12 +807,12 @@ fn handle_meter_message(
 fn refresh_action(
     state: &mut ActionState,
     status: Option<&Status>,
-    meter_data: &RwLock<HashMap<String, u8>>,
+    meter_data: &HashMap<String, u8>,
     pulse: &crate::pulse::PulseBackend,
     focus: &crate::focus::FocusTracker,
 ) -> Option<String> {
     let device_id = state.config.device_id.as_deref()?;
-    let is_app = DeckWeaverCore::is_app_device(device_id);
+    let is_app = state.config.is_app_action();
 
     // App actions resolve against the sound server instead of the PipeWeaver status, keyed off
     // the `app:` prefix in the device id.
@@ -863,28 +853,30 @@ fn refresh_action(
     // PipeWeaver devices take their level from the PipeWeaver meter feed; app streams take
     // theirs from the PulseAudio peak monitors, resolved through the same app the key is
     // currently controlling.
-    if !state.config.meters_enabled {
-        state.set_meter(0);
+    let level = if !state.config.shows_meter() {
+        None
     } else if is_app {
-        let level = state
+        state
             .device
             .as_ref()
             .and_then(|d| crate::pulse::app_key_from_device_id(&d.id))
             .map(|key| pulse.peak(key))
-            .unwrap_or(0);
-        state.set_meter(level);
-    } else if let Some(&meter) = meter_data.read().get(device_id) {
-        state.set_meter(meter);
-    }
+    } else {
+        meter_data.get(device_id).copied()
+    };
+    state.set_meter(level.unwrap_or(0));
 
     // A route toggle's label names both ends so the key says what it connects. Only the label:
     // the device keeps its own name, which is also what the host shows as the selected source.
-    let device = state.device.as_ref()?;
-    let label = status
+    state.config.route_target_name = status
         .zip(state.config.route_target_id.as_deref())
         .and_then(|(st, target_id)| st.get_device(target_id, Some(DeviceType::Target)))
-        .map(|target| format!("{}\n→ {}", device.name, target.name))
-        .unwrap_or_else(|| device.name.clone());
+        .map(|target| target.name);
+    let device = state.device.as_ref()?;
+    let label = match &state.config.route_target_name {
+        Some(target) => format!("{}\n→ {target}", device.name),
+        None => device.name.clone(),
+    };
     state.label_changed(Some(&label)).then_some(label)
 }
 
@@ -908,45 +900,63 @@ fn queue_image(
     action_id: String,
     (bytes, width, height): Frame,
 ) {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let image_hash = hasher.finish();
-
     let mut updates = pending_updates.write();
-    if updates.get(&action_id).and_then(|u| u.image_hash) != Some(image_hash) {
-        let update = updates.entry(action_id).or_default();
-        update.image = Some(bytes);
-        update.width = Some(width);
-        update.height = Some(height);
-        update.image_hash = Some(image_hash);
-    }
+    let update = updates.entry(action_id).or_default();
+    update.image = Some(bytes);
+    update.width = Some(width);
+    update.height = Some(height);
+}
+
+/// What is reachable right now. The two backends come and go independently, and a change in either
+/// (or PipeWeaver's status arriving after it connects) has to redraw the actions that depend on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Backends {
+    pipeweaver: bool,
+    pulse: bool,
+    has_status: bool,
 }
 
 /// Everything one action needs to draw a frame, snapshotted under the actions lock so the
 /// drawing itself runs without holding it.
 struct RenderTask {
-    action_id: String,
     config: ActionConfig,
     device: Option<Device>,
-    meter: u8,
-    cached_icon: Option<CachedIcon>,
-    cached_knob_base: Option<CachedBaseRender>,
-    /// A metering knob whose cached base is stale and has to be redrawn this frame.
-    needs_knob_base_rebuild: bool,
-    is_app_action: bool,
-    available: bool,
+    meter: Meter,
+    icon: Option<Arc<CachedIcon>>,
+    base: Base,
+    backends: Backends,
+}
+
+/// A knob's or slider's image without the lit meter, which is most of the work and rarely changes.
+enum Base {
+    Cached(Arc<CachedBaseRender>),
+    /// To be drawn this frame and stored under this hash of the state in the task.
+    Stale(u64),
 }
 
 impl RenderTask {
-    fn snapshot(
-        action_id: &str,
-        s: &ActionState,
-        pipeweaver_available: bool,
-        pulse_available: bool,
-    ) -> Self {
+    /// The base for this frame: the cached one, or a new one from `draw`, which is then cached.
+    fn base(
+        &self,
+        actions: &RwLock<HashMap<String, ActionState>>,
+        draw: impl FnOnce() -> Option<tiny_skia::Pixmap>,
+    ) -> Option<Arc<CachedBaseRender>> {
+        let base_hash = match &self.base {
+            Base::Cached(base) => return Some(base.clone()),
+            Base::Stale(base_hash) => *base_hash,
+        };
+        let pixmap = draw()?;
+        let base = Arc::new(CachedBaseRender { pixmap, base_hash });
+        if let Some(state) = actions.read().get(&self.config.action_id) {
+            *state.cached_base.write() = Some(base.clone());
+        }
+        Some(base)
+    }
+
+    fn snapshot(s: &ActionState, backends: Backends) -> Self {
         let max_icon_size = match s.config.action_type {
             ActionType::Knob => KNOB_ICON_SIZE,
-            _ => (s.config.width as f32) * 0.5,
+            _ => (s.config.width as f32 * KEY_ICON_RATIO).round(),
         };
         // Explicit user choice first, the app's own icon only as a fallback, so setting a custom
         // icon always overrides it.
@@ -955,181 +965,183 @@ impl RenderTask {
             .icon_path
             .as_deref()
             .or(s.config.app_icon_path.as_deref());
-        let cached_icon = s.get_cached_icon(s.config.icon_png.as_deref(), icon_path, max_icon_size);
+        let icon = s.get_cached_icon(s.config.icon_png.as_deref(), icon_path, max_icon_size);
 
-        let uses_knob_meter_cache =
-            s.config.action_type == ActionType::Knob && s.config.meters_enabled;
-        let needs_knob_base_rebuild = uses_knob_meter_cache && s.needs_base_rebuild();
-        let cached_knob_base = if uses_knob_meter_cache && !needs_knob_base_rebuild {
-            s.cached_base.read().clone()
-        } else {
-            None
-        };
-
-        // Each action is gated on the backend it actually talks to, so a dead PipeWeaver
-        // connection no longer blanks the app actions (and vice versa).
-        let is_app_action = s
-            .config
-            .device_id
-            .as_deref()
-            .is_some_and(DeckWeaverCore::is_app_device);
-        let available = if is_app_action {
-            pulse_available
-        } else {
-            pipeweaver_available
-        };
+        let base_hash = s.base_hash();
+        let base = s
+            .cached_base_for(base_hash)
+            .map_or(Base::Stale(base_hash), Base::Cached);
 
         // Tint the bar with the app's own icon, so a key reads as that app at a glance. Only when
         // nothing more specific applies: an explicit volume_bar_color still wins in
         // `accent_color`, and a PipeWeaver device keeps whatever colour PipeWeaver assigned it.
         let mut device = s.device.clone();
-        if is_app_action
+        if s.config.is_app_action()
             && let Some(dev) = device.as_mut()
             && dev.color.is_none()
-            && let Some((red, green, blue)) = cached_icon.as_ref().and_then(|icon| icon.accent)
+            && let Some((red, green, blue)) = icon.as_ref().and_then(|icon| icon.accent)
         {
             dev.color = Some(crate::devices::DeviceColor { red, green, blue });
         }
 
         Self {
-            action_id: action_id.to_string(),
             config: s.config.clone(),
             device,
-            meter: s.get_meter(),
-            cached_icon,
-            cached_knob_base,
-            needs_knob_base_rebuild,
-            is_app_action,
-            available,
+            meter: s.meter,
+            icon,
+            base,
+            backends,
         }
     }
-}
-
-/// Redraw a metering knob's base (everything but the meter) and store it on the action.
-fn rebuild_knob_base(
-    renderers: &mut Renderers,
-    actions: &RwLock<HashMap<String, ActionState>>,
-    task: &RenderTask,
-) -> Option<CachedBaseRender> {
-    let device = task.device.as_ref()?;
-    let config = &task.config;
-    let params = knob_render_params(config, device, 0);
-    let pixmap = renderers.knob(config.width, config.height).render_base(
-        &params,
-        config.icon_png.clone(),
-        task.cached_icon.as_ref(),
-    )?;
-
-    let guard = actions.read();
-    let state = guard.get(&task.action_id)?;
-    let cached = CachedBaseRender {
-        pixmap,
-        base_hash: state.base_hash(),
-    };
-    *state.cached_base.write() = Some(cached.clone());
-    Some(cached)
 }
 
 fn render_task(
     renderers: &mut Renderers,
     actions: &RwLock<HashMap<String, ActionState>>,
-    status: &RwLock<Option<Status>>,
     task: &RenderTask,
 ) -> Option<Frame> {
     let config = &task.config;
-    let rebuilt_base;
-    let cached_knob_base = if task.needs_knob_base_rebuild {
-        rebuilt_base = rebuild_knob_base(renderers, actions, task);
-        rebuilt_base.as_ref()
-    } else {
-        task.cached_knob_base.as_ref()
-    };
+    let is_app = config.is_app_action();
 
-    if !task.available {
-        if task.is_app_action {
-            // No sound server is a real fault, but the app actions should not suddenly sprout a
-            // red cross across the deck for it either.
-            renderers.render_idle(config, "No audio server")
-        } else {
-            renderers.render_unavailable(config)
+    // Each action is gated on the backend it actually talks to, so a dead PipeWeaver connection
+    // does not blank the app actions (and vice versa).
+    let notice = match &task.device {
+        _ if config.device_id.is_none() => Notice::Unset("Not set up"),
+        _ if is_app && !task.backends.pulse => Notice::Fault("No audio server"),
+        _ if !is_app && !task.backends.pipeweaver => Notice::Fault("PipeWeaver offline"),
+        Some(device) => return render_device(renderers, actions, task, device),
+        // An app that is not currently playing has no stream to control. That is the resting state
+        // of a focus-following knob, not a fault.
+        None if is_app => Notice::Idle("No sound playing"),
+        None if task.backends.has_status => Notice::Fault("Device not found"),
+        // Connected, with the device list on its way.
+        None => Notice::Idle("Connecting"),
+    };
+    notice.render(config.width, config.height)
+}
+
+fn render_device(
+    renderers: &mut Renderers,
+    actions: &RwLock<HashMap<String, ActionState>>,
+    task: &RenderTask,
+    device: &Device,
+) -> Option<Frame> {
+    let config = &task.config;
+    let icon = task.icon.as_deref();
+
+    match config.action_type {
+        ActionType::Knob => {
+            let params = knob_render_params(config, device, task.meter);
+            let knob = renderers.knob(config.width, config.height);
+            let base = task.base(actions, || knob.render_base(&params, icon))?;
+            Some(knob.render_over_base(&params, &base.pixmap))
         }
-    } else if let Some(ref dev) = task.device {
-        renderers.render_with_cached(
-            config,
-            dev,
-            task.meter,
-            task.cached_icon.as_ref(),
-            cached_knob_base,
-        )
-    } else if config.device_id.is_some()
-        // An app that is not currently playing has no stream to control, and the sound server is
-        // already known good here, so this is a settled "nothing to show" rather than a state
-        // still being fetched.
-        && (task.is_app_action || status.read().is_some())
-    {
-        if task.is_app_action {
-            // Nothing playing is the resting state of a focus-following knob, not a fault, so
-            // it says so rather than showing an error.
-            renderers.render_idle(config, "No sound playing")
-        } else {
-            renderers.render_unavailable(config)
+        ActionType::Slider => {
+            let params = key_render_params(config, device, task.meter);
+            let half = SliderHalf {
+                is_top: config.is_top,
+                is_horizontal: config.orientation == "horizontal",
+            };
+            let slider = renderers.slider(config.width);
+            let base = task.base(actions, || slider.render_base(&params, half))?;
+            Some(slider.render_over_base(&params, half, &base.pixmap))
         }
-    } else {
-        renderers.render_loading(config)
+        ActionType::Button => {
+            let kind = if !config.button_overlay {
+                KeyKind::Switch
+            } else if config.route_target_id.is_some() {
+                KeyKind::Route
+            } else {
+                match config.volume_step {
+                    0 => KeyKind::Mute,
+                    1.. => KeyKind::VolumeUp,
+                    _ => KeyKind::VolumeDown,
+                }
+            };
+            let params = key_render_params(config, device, task.meter);
+            renderers.button(config.width).render(kind, &params, icon)
+        }
     }
 }
 
-fn handle_ws_message(text: &str, status: &RwLock<Option<Status>>) {
-    let Ok(response) = serde_json::from_str::<Value>(text) else {
-        let preview: String = text.chars().take(200).collect();
-        tracing::warn!(
-            "Failed to parse WebSocket message as JSON (message: {})",
-            preview
-        );
-        return;
-    };
+/// PipeWeaver's status exactly as it sent it, which is what its patches apply to.
+///
+/// This has to be the raw JSON and not our typed [`Status`] turned back into JSON: routes and mute
+/// targets are sets, which serialise in a different order for every process, while the patches
+/// address their entries by position. Patching a re-serialised copy removes the wrong route or mute.
+#[derive(Default)]
+struct StatusDocument(Option<Value>);
 
-    if let Some(status_data) = response.get("data").and_then(|d| d.get("Status")) {
-        if let Ok(new_status) = serde_json::from_value::<Status>(status_data.clone()) {
-            new_status.rebuild_index();
-            *status.write() = Some(new_status);
+impl StatusDocument {
+    /// Apply one websocket message and publish the resulting status. False when a patch did not
+    /// fit, so our copy no longer matches PipeWeaver's and the full status has to be requested.
+    fn handle_message(&mut self, text: &str, status: &RwLock<Option<Status>>) -> bool {
+        let mut response: Value = match serde_json::from_str(text) {
+            Ok(response) => response,
+            Err(e) => {
+                let preview: String = text.chars().take(200).collect();
+                tracing::warn!(
+                    "Failed to parse WebSocket message: {} (message: {})",
+                    e,
+                    preview
+                );
+                return true;
+            }
+        };
+        let Some(data) = response.get_mut("data") else {
+            return true;
+        };
+
+        if let Some(full) = data.get_mut("Status") {
+            self.0 = Some(full.take());
+        } else if let Some(patch) = data.get("Patch").and_then(Value::as_array) {
+            // Before the first status there is nothing to patch, and that status is on its way.
+            let Some(document) = self.0.as_mut() else {
+                return true;
+            };
+            for op in patch {
+                if let Err(e) = apply_patch_op(document, op) {
+                    tracing::warn!("Failed to apply patch, requesting the full status: {}", e);
+                    self.0 = None;
+                    return false;
+                }
+            }
         } else {
-            tracing::warn!("Failed to deserialize Status");
+            return true;
         }
-    }
 
-    if let Some(patch) = response
-        .get("data")
-        .and_then(|d| d.get("Patch"))
-        .and_then(|p| p.as_array())
-    {
-        apply_patch(status, patch);
+        match self.0.as_ref().map(Status::from_document) {
+            Some(Ok(new_status)) => *status.write() = Some(new_status),
+            Some(Err(e)) => tracing::warn!("Failed to deserialize Status: {}", e),
+            None => {}
+        }
+        true
     }
 }
 
-fn apply_patch(status: &RwLock<Option<Status>>, patch: &[Value]) {
-    let mut guard = status.write();
-    let Some(current) = guard.as_mut() else {
-        tracing::warn!("Cannot apply patch: status is None");
-        return;
-    };
+/// Volumes sent to PipeWeaver that it may not have reported back yet, by device and mix.
+///
+/// A relative change is computed from the current volume. Turning a dial quickly sends the next step
+/// before the previous one is echoed, and computing that from the reported volume would drop steps.
+#[derive(Default)]
+struct SentVolumes(HashMap<(String, bool), (u8, Instant)>);
 
-    let Ok(mut value) = serde_json::to_value(&*current) else {
-        tracing::error!("Failed to serialize status for patch");
-        return;
-    };
-
-    for op in patch {
-        if let Err(e) = apply_patch_op(&mut value, op) {
-            tracing::warn!("Failed to apply patch operation: {}", e);
-        }
+impl SentVolumes {
+    /// `reported` moved by `delta`, counting a change still on its way.
+    fn nudge(&mut self, device_id: &str, mix_b: bool, reported: u8, delta: i8) -> u8 {
+        self.0
+            .retain(|_, (_, sent)| sent.elapsed() < SENT_VOLUME_TTL);
+        let key = (device_id.to_string(), mix_b);
+        let current = self.0.get(&key).map_or(reported, |(volume, _)| *volume);
+        let next = (current as i16 + delta as i16).clamp(0, 100) as u8;
+        self.0.insert(key, (next, Instant::now()));
+        next
     }
 
-    if let Ok(new_status) = serde_json::from_value::<Status>(value) {
-        new_status.rebuild_index();
-        *current = new_status;
-    } else {
-        tracing::error!("Failed to deserialize status after patch");
+    /// An absolute change replaces whatever was on its way.
+    fn set(&mut self, device_id: &str, mix_b: bool, volume: u8) {
+        self.0
+            .insert((device_id.to_string(), mix_b), (volume, Instant::now()));
     }
 }
 
@@ -1161,55 +1173,43 @@ fn live_mute_state(config: &ActionConfig, device: &Device) -> bool {
         .unwrap_or(device.is_muted)
 }
 
-fn knob_render_params(config: &ActionConfig, device: &Device, meter_value: u8) -> RenderParams {
-    let is_source = device_is_source(config, device);
-
+/// What every action type shows of its device.
+fn key_render_params(config: &ActionConfig, device: &Device, meter: Meter) -> RenderParams {
     RenderParams {
         name: device.name.clone(),
+        show_name: config.show_name,
         volume: device.volume,
-        is_muted: device.is_muted,
-        is_source,
-        meter_value,
+        muted: device.is_muted,
+        is_source: device_is_source(config, device),
+        meter_value: meter.level,
+        meter_peak: meter.peak,
         device_color: device_color(device),
         volume_bar_color: config.volume_bar_color,
         meter_color: config.meter_color,
         meter_invert: config.meter_invert,
         meters_enabled: config.meters_enabled,
-        mix_b_active: if is_source {
+        route_target: config.route_target_name.clone(),
+        ..RenderParams::default()
+    }
+}
+
+fn knob_render_params(config: &ActionConfig, device: &Device, meter: Meter) -> RenderParams {
+    let params = key_render_params(config, device, meter);
+    RenderParams {
+        // The stored profile value is only what was last set from this key. Muting in PipeWeaver's
+        // own UI (or pavucontrol, for an app) leaves it stale, so the dial dims off what the server
+        // currently reports instead.
+        muted: live_mute_state(config, device),
+        mix_b_active: if params.is_source {
             config.source_mix_b
         } else {
             device.target_mix_b.unwrap_or(false)
         },
         source_volumes_linked: device.source_volumes_linked.unwrap_or(false),
-        routed_to: config.routed_to.clone(),
         mute_profile: config.mute_profile_index,
-        // The stored profile value is only what was last set from this key. Muting in PipeWeaver's
-        // own UI (or pavucontrol, for an app) leaves it stale, so the dial dims off what the server
-        // currently reports instead.
-        mute_profile_muted: live_mute_state(config, device),
         show_volume: config.show_volume,
-    }
-}
-
-fn slider_render_params(config: &ActionConfig, device: &Device, meter_value: u8) -> RenderParams {
-    RenderParams {
-        name: device.name.clone(),
-        volume: device.volume,
-        is_muted: false,
-        is_source: device_is_source(config, device),
-        meter_value,
-        device_color: device_color(device),
-        volume_bar_color: config.volume_bar_color,
-        meter_color: config.meter_color,
-        meter_invert: config.meter_invert,
-        meters_enabled: config.meters_enabled,
-        mix_b_active: false,
-        source_volumes_linked: false,
-        // Slider halves have no status row to put it in.
-        routed_to: None,
-        mute_profile: 0,
-        mute_profile_muted: false,
-        show_volume: false,
+        routed_to: config.routed_to.clone(),
+        ..params
     }
 }
 
@@ -1239,10 +1239,6 @@ fn typed_device(
         .get_device(device_id, Some(device_type))
 }
 
-fn nudge_volume(volume: u8, delta: i8) -> u8 {
-    (volume as i16 + delta as i16).clamp(0, 100) as u8
-}
-
 /// Mix A volume for a source, the only volume for a target.
 fn set_volume_json(device_type: DeviceType, device_id: String, volume: u8) -> Value {
     match device_type {
@@ -1255,14 +1251,20 @@ fn set_volume_json(device_type: DeviceType, device_id: String, volume: u8) -> Va
     }
 }
 
-fn build_command(status: &RwLock<Option<Status>>, id: u64, cmd: Command) -> Option<String> {
-    let data = match cmd {
+/// The request body for a command, or `None` when the device it names is not known.
+fn build_command(
+    status: &RwLock<Option<Status>>,
+    sent_volumes: &mut SentVolumes,
+    cmd: Command,
+) -> Option<Value> {
+    Some(match cmd {
         Command::SetVolume {
             device_id,
             device_type,
             volume,
         } => {
             let device = lookup_device(status, &device_id, device_type)?;
+            sent_volumes.set(&device_id, false, volume);
             set_volume_json(device.device_type, device_id, volume)
         }
         Command::SetVolumeRelative {
@@ -1271,11 +1273,8 @@ fn build_command(status: &RwLock<Option<Status>>, id: u64, cmd: Command) -> Opti
             delta,
         } => {
             let device = lookup_device(status, &device_id, device_type)?;
-            set_volume_json(
-                device.device_type,
-                device_id,
-                nudge_volume(device.volume, delta),
-            )
+            let volume = sent_volumes.nudge(&device_id, false, device.volume, delta);
+            set_volume_json(device.device_type, device_id, volume)
         }
         Command::ToggleMute {
             device_id,
@@ -1302,7 +1301,8 @@ fn build_command(status: &RwLock<Option<Status>>, id: u64, cmd: Command) -> Opti
             delta,
         } => {
             let device = typed_device(status, &device_id, DeviceType::Source)?;
-            let new_volume = nudge_volume(device.source_volume_for_mix(mix_b)?, delta);
+            let reported = device.source_volume_for_mix(mix_b)?;
+            let new_volume = sent_volumes.nudge(&device_id, mix_b, reported, delta);
             let mix = if mix_b { "B" } else { "A" };
             serde_json::json!({"Pipewire": {"SetSourceVolume": [device_id, mix, new_volume]}})
         }
@@ -1346,9 +1346,7 @@ fn build_command(status: &RwLock<Option<Status>>, id: u64, cmd: Command) -> Opti
         } => {
             serde_json::json!({"Pipewire": {"SetRoute": [source_id, target_id, enabled]}})
         }
-    };
-
-    serde_json::to_string(&serde_json::json!({ "id": id, "data": data })).ok()
+    })
 }
 
 /// One renderer per size, created on first use.
@@ -1357,26 +1355,6 @@ struct Renderers {
     knobs: HashMap<(u32, u32), KnobRenderer>,
     sliders: HashMap<u32, SliderRenderer>,
     buttons: HashMap<u32, ButtonRenderer>,
-}
-
-/// Run `$body` with `$r` bound to the renderer for `$config`'s action type and size.
-macro_rules! with_renderer {
-    ($renderers:expr, $config:expr, |$r:ident| $body:expr) => {
-        match $config.action_type {
-            ActionType::Knob => {
-                let $r = $renderers.knob($config.width, $config.height);
-                $body
-            }
-            ActionType::Slider => {
-                let $r = $renderers.slider($config.width);
-                $body
-            }
-            ActionType::Button => {
-                let $r = $renderers.button($config.width);
-                $body
-            }
-        }
-    };
 }
 
 impl Renderers {
@@ -1397,84 +1375,153 @@ impl Renderers {
             .entry(width)
             .or_insert_with(|| ButtonRenderer::new(width))
     }
-
-    /// Dimmed "nothing to control" state, used for app actions in place of the fault cross.
-    fn render_idle(&mut self, config: &ActionConfig, message: &str) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_idle_internal(message))
-    }
-
-    fn render_unavailable(&mut self, config: &ActionConfig) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_unavailable_internal())
-    }
-
-    fn render_loading(&mut self, config: &ActionConfig) -> Option<Frame> {
-        with_renderer!(self, config, |r| r.render_loading_internal())
-    }
-
-    fn render_with_cached(
-        &mut self,
-        config: &ActionConfig,
-        device: &Device,
-        meter_value: u8,
-        cached_icon: Option<&CachedIcon>,
-        cached_knob_base: Option<&CachedBaseRender>,
-    ) -> Option<Frame> {
-        match config.action_type {
-            ActionType::Knob => {
-                let params = knob_render_params(config, device, meter_value);
-                let knob = self.knob(config.width, config.height);
-                if let Some(cached_base) = cached_knob_base {
-                    let mut pixmap = cached_base.pixmap.clone();
-                    knob.render_meter_overlay(&mut pixmap, &params);
-                    pixmap_to_rgba(&pixmap)
-                } else if let Some(cached) = cached_icon {
-                    knob.render_internal_png_with_cached(&params, Some(cached))
-                } else {
-                    knob.render_internal_png(&params, config.icon_png.clone())
-                }
-            }
-            ActionType::Slider => {
-                let params = slider_render_params(config, device, meter_value);
-                self.slider(config.width).render_internal_png(
-                    &params,
-                    config.is_top,
-                    config.orientation == "horizontal",
-                )
-            }
-            ActionType::Button => {
-                // A zero step is a mute toggle rather than a volume key, so it gets no +/- symbol.
-                let is_plus = (config.volume_step != 0).then_some(config.volume_step > 0);
-                let button = self.button(config.width);
-                if let Some(cached) = cached_icon {
-                    button.render_internal_png_with_cached(
-                        is_plus,
-                        Some(cached),
-                        device.is_muted,
-                        config.button_overlay,
-                    )
-                } else {
-                    button.render_internal_png(
-                        is_plus,
-                        config.icon_png.clone(),
-                        device.is_muted,
-                        config.button_overlay,
-                    )
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const CHAT: &str = "01HZX0000000000000000000C1";
+    const PHONES: &str = "01HZX0000000000000000000P1";
+    const SPEAKERS: &str = "01HZX0000000000000000000S1";
+    const STREAM: &str = "01HZX0000000000000000000T1";
+
+    /// A status message as PipeWeaver sends it: one source called Chat at 50%, routed to `routes`.
+    fn status_message(routes: Value) -> String {
+        let mut status = serde_json::json!({ "config": {}, "audio": Status::default().audio });
+        status["audio"]["profile"]["devices"]["sources"]["virtual_devices"] = serde_json::json!([{
+            "description": {
+                "id": CHAT, "name": "Chat", "colour": { "red": 1, "green": 2, "blue": 3 }
+            },
+            "mute_states": {
+                "mute_state": [], "mute_targets": { "TargetA": [], "TargetB": [] }
+            },
+            "volumes": { "volume": { "A": 50, "B": 50 }, "volumes_linked": null }
+        }]);
+        status["audio"]["profile"]["routes"] = serde_json::json!({ CHAT: routes });
+        serde_json::json!({ "id": 0, "data": { "Status": status } }).to_string()
+    }
+
+    fn patch_message(patch: Value) -> String {
+        serde_json::json!({ "id": u64::MAX, "data": { "Patch": patch } }).to_string()
+    }
+
+    fn connected() -> (StatusDocument, RwLock<Option<Status>>) {
+        let status = RwLock::new(None);
+        let mut document = StatusDocument::default();
+        let message = status_message(serde_json::json!([PHONES, SPEAKERS, STREAM]));
+        assert!(document.handle_message(&message, &status));
+        assert!(status.read().is_some());
+        (document, status)
+    }
+
+    /// Patches address set entries by their position in PipeWeaver's own JSON. Applied to a copy
+    /// that went through our `HashSet`s, the same index is a different route. Repeated because a
+    /// set of three keeps its order by chance now and then.
+    #[test]
+    fn a_patch_removes_the_route_pipeweaver_removed() {
+        for _ in 0..20 {
+            let (mut document, status) = connected();
+            for removed in [SPEAKERS, STREAM] {
+                let patch = patch_message(serde_json::json!([
+                    { "op": "remove", "path": format!("/audio/profile/routes/{CHAT}/1") }
+                ]));
+                assert!(document.handle_message(&patch, &status));
+                let status = status.read();
+                let status = status.as_ref().unwrap();
+                assert!(!status.is_routed(CHAT, removed));
+                assert!(status.is_routed(CHAT, PHONES));
+            }
+        }
+    }
+
+    /// Settings outside `audio` are part of the document too, though we do not use them.
+    #[test]
+    fn a_patch_to_an_unused_field_applies() {
+        let (mut document, status) = connected();
+        let patch = patch_message(serde_json::json!([
+            { "op": "add", "path": "/config/auto_start", "value": true }
+        ]));
+        assert!(document.handle_message(&patch, &status));
+    }
+
+    #[test]
+    fn a_patch_that_does_not_fit_asks_for_the_full_status() {
+        let (mut document, status) = connected();
+        let patch = patch_message(serde_json::json!([
+            { "op": "remove", "path": format!("/audio/profile/routes/{CHAT}/9") }
+        ]));
+        assert!(!document.handle_message(&patch, &status));
+        assert!(
+            status.read().is_some(),
+            "the last good status stays on the deck"
+        );
+
+        let message = status_message(serde_json::json!([PHONES]));
+        assert!(document.handle_message(&message, &status));
+        assert!(!status.read().as_ref().unwrap().is_routed(CHAT, STREAM));
+    }
+
+    /// Two dial steps sent before PipeWeaver reports the first must add up.
+    #[test]
+    fn quick_dial_steps_accumulate() {
+        let (_, status) = connected();
+        let mut sent = SentVolumes::default();
+        let mut step = |delta| {
+            build_command(
+                &status,
+                &mut sent,
+                Command::SetSourceVolumeRelative {
+                    device_id: CHAT.into(),
+                    mix_b: false,
+                    delta,
+                },
+            )
+            .expect("a known source")["Pipewire"]["SetSourceVolume"][2]
+                .clone()
+        };
+        assert_eq!(step(5), 55);
+        assert_eq!(step(5), 60);
+        assert_eq!(step(-10), 50);
+    }
+
+    /// Once the window has passed, a change made elsewhere is what the next step starts from.
+    #[test]
+    fn a_dial_step_starts_from_the_reported_volume_after_a_while() {
+        let mut sent = SentVolumes::default();
+        assert_eq!(sent.nudge(CHAT, false, 50, 5), 55);
+        assert_eq!(sent.nudge(CHAT, true, 50, 5), 55, "each mix is separate");
+        for (_, sent_at) in sent.0.values_mut() {
+            *sent_at -= SENT_VOLUME_TTL;
+        }
+        assert_eq!(sent.nudge(CHAT, false, 20, 5), 25);
+    }
+
+    #[test]
+    fn meter_readings_are_stored_including_silence() {
+        let meters = RwLock::new(HashMap::new());
+        handle_meter_message(&format!(r#"{{"id":"{CHAT}","percent":40}}"#), &meters);
+        assert_eq!(meters.read().get(CHAT), Some(&40));
+        handle_meter_message(&format!(r#"{{"id":"{CHAT}","percent":0}}"#), &meters);
+        handle_meter_message("not json", &meters);
+        assert_eq!(meters.read().get(CHAT), Some(&0));
+    }
+
+    /// `stop` joins the workers, so one that kept waiting on its socket would hang the host.
+    #[test]
+    fn stopping_ends_a_worker_that_is_waiting() {
+        let (stop, stopped) = watch::channel(());
+        let worker = spawn_async("test", stopped, std::future::pending());
+        drop(stop);
+        worker.join().unwrap();
+    }
+
     #[test]
     fn set_route_serializes_to_the_pipeweaver_command() {
-        let status = Arc::new(RwLock::new(None));
-        let message = build_command(
+        let status = RwLock::new(None);
+        let data = build_command(
             &status,
-            7,
+            &mut SentVolumes::default(),
             Command::SetRoute {
                 source_id: "mic".into(),
                 target_id: "phones".into(),
@@ -1482,10 +1529,9 @@ mod tests {
             },
         )
         .expect("SetRoute needs no status");
-        let value: Value = serde_json::from_str(&message).unwrap();
         assert_eq!(
-            value,
-            serde_json::json!({"id": 7, "data": {"Pipewire": {"SetRoute": ["mic", "phones", true]}}})
+            data,
+            serde_json::json!({"Pipewire": {"SetRoute": ["mic", "phones", true]}})
         );
     }
 }

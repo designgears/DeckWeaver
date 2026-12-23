@@ -1,4 +1,3 @@
-use parking_lot::RwLock;
 use pipeweaver_ipc::commands::{AudioConfiguration, PhysicalDevice as PipeweaverPhysicalDevice};
 use pipeweaver_profile::{
     Devices, PhysicalDeviceDescriptor, PhysicalSourceDevice, PhysicalTargetDevice,
@@ -108,33 +107,30 @@ pub struct HardwareDevice {
     pub attachment_index: Option<usize>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
     pub audio: AudioConfiguration,
+    /// Every device by id, converted once when the status arrives. An id can name both a source
+    /// and a target.
     #[serde(skip)]
-    device_index: RwLock<Option<HashMap<String, Vec<Device>>>>,
-}
-
-impl Default for Status {
-    fn default() -> Self {
-        Self {
-            audio: AudioConfiguration::default(),
-            device_index: RwLock::new(None),
-        }
-    }
-}
-
-impl Clone for Status {
-    fn clone(&self) -> Self {
-        Self {
-            audio: self.audio.clone(),
-            device_index: RwLock::new(None),
-        }
-    }
+    device_index: HashMap<String, Vec<Device>>,
 }
 
 impl Status {
+    /// Read PipeWeaver's status JSON and index its devices.
+    pub(crate) fn from_document(document: &serde_json::Value) -> serde_json::Result<Self> {
+        let mut status = Self::deserialize(document)?;
+        for device in status.get_all_devices() {
+            status
+                .device_index
+                .entry(device.id.clone())
+                .or_default()
+                .push(device);
+        }
+        Ok(status)
+    }
+
     fn normalize_volume(raw: u8) -> u8 {
         if raw > 100 {
             ((raw as u16 * 100) / 255) as u8
@@ -164,10 +160,14 @@ impl Status {
 
     /// Whether audio from `source_id` is currently routed into `target_id`.
     pub fn is_routed(&self, source_id: &str, target_id: &str) -> bool {
-        self.audio.profile.routes.iter().any(|(source, targets)| {
-            source.to_string() == source_id
-                && targets.iter().any(|target| target.to_string() == target_id)
-        })
+        let (Ok(source), Ok(target)) = (source_id.parse(), target_id.parse()) else {
+            return false;
+        };
+        self.audio
+            .profile
+            .routes
+            .get(&source)
+            .is_some_and(|targets| targets.contains(&target))
     }
 
     pub fn get_output_hardware_devices(&self) -> Vec<HardwareDevice> {
@@ -182,6 +182,38 @@ impl Status {
             .iter()
             .map(Self::convert_hardware_device)
             .collect()
+    }
+
+    /// The current node id of a hardware device saved in an action's settings.
+    ///
+    /// PipeWire hands out node ids anew on every start and replug, so the description is what
+    /// identifies the device. The saved id only picks between devices sharing a description, or
+    /// stands on its own when no description was saved. `None` when the device is not connected.
+    pub fn resolve_hardware_node(
+        &self,
+        description: Option<&str>,
+        saved_node_id: Option<u32>,
+        is_input: bool,
+    ) -> Option<u32> {
+        let Some(description) = description.filter(|text| !text.is_empty()) else {
+            return saved_node_id;
+        };
+        let device_type = if is_input {
+            PipeweaverDeviceType::Source
+        } else {
+            PipeweaverDeviceType::Target
+        };
+        let mut matches = self.audio.devices[device_type]
+            .iter()
+            .filter(|device| device.description.as_deref() == Some(description))
+            .map(|device| device.node_id);
+        let first = matches.next()?;
+        if Some(first) == saved_node_id {
+            return Some(first);
+        }
+        matches
+            .find(|&node_id| Some(node_id) == saved_node_id)
+            .or(Some(first))
     }
 
     pub fn get_hardware_device_name(&self, node_id: u32, is_input: bool) -> Option<String> {
@@ -246,17 +278,6 @@ impl Status {
             .collect()
     }
 
-    pub(crate) fn rebuild_index(&self) {
-        let mut index = HashMap::new();
-        for device in self.get_all_devices() {
-            index
-                .entry(device.id.clone())
-                .or_insert_with(Vec::new)
-                .push(device);
-        }
-        *self.device_index.write() = Some(index);
-    }
-
     pub fn get_sources(&self) -> Vec<Device> {
         let sources = &self.devices_tree().sources;
         sources
@@ -312,27 +333,11 @@ impl Status {
     }
 
     pub fn get_device(&self, device_id: &str, device_type: Option<DeviceType>) -> Option<Device> {
-        {
-            let index_guard = self.device_index.read();
-            if index_guard.is_none() {
-                drop(index_guard);
-                self.rebuild_index();
-            }
-        }
-
-        let index_guard = self.device_index.read();
-        if let Some(ref index) = *index_guard {
-            index.get(device_id).and_then(|devices| {
-                devices
-                    .iter()
-                    .find(|d| device_type.is_none_or(|t| d.device_type == t))
-                    .cloned()
-            })
-        } else {
-            self.get_all_devices()
-                .into_iter()
-                .find(|d| d.id == device_id && device_type.is_none_or(|t| d.device_type == t))
-        }
+        self.device_index
+            .get(device_id)?
+            .iter()
+            .find(|d| device_type.is_none_or(|t| d.device_type == t))
+            .cloned()
     }
 
     pub fn infer_device_type(&self, device_id: &str, prefer_target: bool) -> Option<DeviceType> {
@@ -616,6 +621,41 @@ mod tests {
         assert!(status.is_routed(MIC, PHONES));
         assert!(!status.is_routed(MIC, SPEAKERS));
         assert!(!status.is_routed(PHONES, MIC));
+    }
+
+    /// Node ids are reassigned on every PipeWire start, so a saved one may belong to another
+    /// device by now.
+    #[test]
+    fn saved_hardware_is_found_by_description_not_by_old_node_id() {
+        let device = |node_id: u32, description: &str| PipeweaverPhysicalDevice {
+            node_id,
+            name: None,
+            description: Some(description.to_string()),
+            ..Default::default()
+        };
+        let mut status = Status::default();
+        status.audio.devices[PipeweaverDeviceType::Target] = vec![
+            device(50, "Speakers"),
+            device(60, "Headset"),
+            device(70, "Headset"),
+        ];
+        let resolve = |description, saved| status.resolve_hardware_node(description, saved, false);
+
+        // 50 was the headset before the reboot; now it is the speakers.
+        assert_eq!(resolve(Some("Headset"), Some(50)), Some(60));
+        assert_eq!(
+            resolve(Some("Headset"), Some(70)),
+            Some(70),
+            "keeps the picked twin"
+        );
+        assert_eq!(resolve(Some("Unplugged"), Some(50)), None);
+        assert_eq!(resolve(None, Some(50)), Some(50));
+        assert_eq!(resolve(Some(""), Some(50)), Some(50));
+        assert_eq!(resolve(Some("Speakers"), None), Some(50));
+        assert_eq!(
+            status.resolve_hardware_node(Some("Speakers"), Some(50), true),
+            None
+        );
     }
 
     #[test]

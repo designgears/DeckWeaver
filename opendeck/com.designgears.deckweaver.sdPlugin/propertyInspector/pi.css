@@ -1,279 +1,458 @@
-.pi {
-  font: 13px/1.45 system-ui, -apple-system, sans-serif;
-  color: #e8e8e8;
-  background: #2a2a2a;
-  color-scheme: dark;
+/* Same colours as the images on the deck, see crates/deckweaver-core/src/render/theme.rs. */
+:root {
+  color-scheme: light dark;
+  --bg: #f1f3f6;
+  --card: #ffffff;
+  --line: #dce0e7;
+  --control: #eceff4;
+  --control-hover: #e2e6ed;
+  --raised: #ffffff;
+  --track: #d5dae3;
+  --text: #171a20;
+  --text-dim: #5b6473;
+  --accent: #1f74e0;
+  --mix-a: #40c9e0;
+  --mix-b: #ff9f43;
+  --mute: #d92d3f;
+  --ok: #1fa563;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b;
+    --card: #1e2127;
+    --line: #2c313a;
+    --control: #2b3039;
+    --control-hover: #363c47;
+    --raised: #454d5a;
+    --track: #363c47;
+    --text: #f4f6f9;
+    --text-dim: #a5aebc;
+    --accent: #4a9eff;
+    --mute: #ff6b78;
+    --ok: #3ddc84;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
   margin: 0;
-  padding: 14px;
+  padding: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 Inter, system-ui, sans-serif;
 }
 
-.section {
-  margin-bottom: 16px;
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
 }
 
-.field-label {
-  display: block;
-  margin: 0 0 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: #b0b0b0;
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.field-label-row {
+header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.field-label-row .field-label {
-  margin: 0;
-}
-
-select,
-input[type="number"],
-input[type="text"] {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 7px 8px;
-  border: 1px solid #4a4a4a;
-  border-radius: 4px;
-  background-color: #333;
-  color: #eee;
-  font: inherit;
-}
-
-select {
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  padding-right: 28px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23b0b0b0' d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  background-size: 12px;
-}
-
-select option,
-select optgroup {
-  background: #333;
-  color: #eee;
-}
-
-input[type="number"] {
-  -webkit-appearance: textfield;
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button {
-  opacity: 0.7;
-}
-
-select:focus,
-input[type="number"]:focus {
-  outline: 2px solid #4d8fef;
-  outline-offset: 1px;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  cursor: pointer;
-  user-select: none;
-  font-size: 13px;
-  color: #e8e8e8;
-}
-
-.checkbox-row input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  flex: 0 0 14px;
-  accent-color: #4d8fef;
-}
-
-.btn-secondary {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 10px;
-  border: 1px solid #4a4a4a;
-  border-radius: 4px;
-  background: #383838;
-  color: #eee;
-  cursor: pointer;
-  font: inherit;
-}
-
-.btn-secondary:hover {
-  background: #424242;
-}
-
-.btn-link {
-  width: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #8ab4f8;
-  font-size: 12px;
-  cursor: pointer;
-  font: inherit;
-}
-
-.btn-link:hover {
-  text-decoration: underline;
-}
-
-.btn-link:disabled {
-  color: #666;
-  cursor: default;
-  text-decoration: none;
-}
-
-.pi-footer {
-  margin-top: 4px;
-  padding-top: 14px;
-  border-top: 1px solid #3a3a3a;
+  gap: 12px;
+  margin-bottom: 10px;
 }
 
 .status {
-  margin: 0 0 16px;
-  padding: 8px 10px;
-  border-radius: 4px;
-  background: #333;
-  font-size: 12px;
-  color: #c8c8c8;
-}
-
-.status.error {
-  background: #4a2a2a;
-  color: #f0c0c0;
-}
-
-.field-hint {
-  margin: 6px 0 0;
-  font-size: 11px;
-  color: #888;
-}
-
-.icon-combobox {
-  position: relative;
-}
-
-.icon-combobox-trigger {
-  width: 100%;
-  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 8px;
-  border: 1px solid #4a4a4a;
-  border-radius: 4px;
-  background: #333;
-  color: #eee;
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.status::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.status[data-state="ok"]::before {
+  background: var(--ok);
+}
+
+.status[data-state="error"] {
+  color: var(--mute);
+}
+
+.status[data-state="error"]::before {
+  background: var(--mute);
+}
+
+/* The panel is wide and short under the deck, or narrow beside something else. */
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+
+.card {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.field {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#stepRows {
+  display: grid;
+  gap: 14px;
+}
+
+.label {
+  display: block;
+  padding: 0;
+  margin-bottom: 6px;
+  color: var(--text-dim);
+}
+
+.label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+output {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+select,
+.icon-trigger {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--control);
+}
+
+select {
+  appearance: none;
+  padding-right: 30px;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%238a94a4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px;
+}
+
+select:hover,
+.icon-trigger:hover {
+  background-color: var(--control-hover);
+}
+
+option,
+optgroup {
+  background: var(--card);
+  color: var(--text);
+}
+
+/* Pick one: a row of buttons like the A/B switch on the strip. */
+.choice {
+  display: flex;
+  height: 34px;
+  padding: 3px;
+  border-radius: 17px;
+  background: var(--control);
+}
+
+.choice label {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
-  text-align: left;
-  font: inherit;
 }
 
-.icon-combobox-trigger:focus {
-  outline: 2px solid #4d8fef;
-  outline-offset: 1px;
-}
-
-.icon-combobox-preview {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
+.choice-face {
+  display: flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 22px;
+  gap: 6px;
+  height: 100%;
+  border-radius: 14px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
 }
 
-.icon-combobox-preview svg {
+.choice input:hover + .choice-face {
+  color: var(--text);
+}
+
+.choice input:checked + .choice-face {
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+}
+
+.choice input:focus-visible + .choice-face {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+[data-choice="mix"] input:checked + .choice-face {
+  background: var(--mix-a);
+  color: #0e1116;
+}
+
+[data-choice="mix"] input[value="B"]:checked + .choice-face {
+  background: var(--mix-b);
+}
+
+.glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+/* A range is the volume bar from the deck: filled track, white grip. */
+input[type="range"] {
+  --fill: 0;
+  --grip: 6px;
+  appearance: none;
   display: block;
-  width: 20px;
+  width: 100%;
   height: 20px;
+  margin: 0;
+  background: none;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
-.icon-combobox-text {
-  flex: 1;
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(var(--accent), var(--accent)) no-repeat var(--track);
+  background-size: calc(var(--grip) / 2 + var(--fill) * (100% - var(--grip))) 100%;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--grip);
+  height: 18px;
+  margin-top: -4px;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25), 0 1px 3px rgb(0 0 0 / 0.35);
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: pointer;
+}
+
+[role="switch"] {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--track);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+[role="switch"]::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  transition: translate 0.12s;
+}
+
+[role="switch"]:checked {
+  background: var(--accent);
+}
+
+[role="switch"]:checked::before {
+  translate: 16px;
+}
+
+.refresh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.refresh:hover {
+  background: var(--control-hover);
+}
+
+.refresh .glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.icon-picker {
+  position: relative;
+}
+
+.icon-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.icon-preview {
+  display: flex;
+  flex: none;
+}
+
+.icon-preview svg {
+  width: 18px;
+  height: 18px;
+}
+
+.icon-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.icon-combobox-panel {
+.icon-panel {
   position: absolute;
-  z-index: 20;
+  z-index: 1;
+  top: calc(100% + 6px);
   left: 0;
   right: 0;
-  top: calc(100% + 4px);
-  background: #2f2f2f;
-  border: 1px solid #4a4a4a;
-  border-radius: 4px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  overflow: hidden;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+  scroll-margin: 12px;
 }
 
-.icon-combobox-panel input[type="search"] {
+.icon-panel input {
   width: 100%;
-  box-sizing: border-box;
-  padding: 8px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
-  border-bottom: 1px solid #444;
-  border-radius: 0;
-  background: #262626;
-  color: #eee;
-  font: inherit;
+  border-radius: 8px;
+  background: var(--control);
 }
 
-.icon-combobox-panel input[type="search"]:focus {
-  outline: none;
-  background: #2a2a2a;
-}
-
-.icon-combobox-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: 220px;
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 4px;
+  max-height: 160px;
+  margin-top: 8px;
   overflow-y: auto;
 }
 
-.icon-combobox-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
+.icon-grid button {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
   cursor: pointer;
 }
 
-.icon-combobox-option:hover,
-.icon-combobox-option.active {
-  background: #3a3a3a;
+.icon-grid button:hover {
+  background: var(--control-hover);
 }
 
-.icon-combobox-option svg {
-  display: block;
+.icon-grid button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+
+.icon-grid button:focus-visible {
+  outline-offset: -2px;
+}
+
+.icon-grid svg {
   width: 18px;
   height: 18px;
-  flex: 0 0 18px;
 }
 
-.icon-combobox-empty {
-  padding: 12px 10px;
-  color: #999;
-  font-size: 12px;
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

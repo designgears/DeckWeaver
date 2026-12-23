@@ -76,6 +76,13 @@
         "license-url": "https://creativecommons.org/licenses/by/4.0/",
         "description": "Font Awesome Free icon SVG assets (OpenDeck property inspector only)"
     },
+    "lucide": {
+        "copyright": "Lucide Contributors",
+        "original-url": "https://lucide.dev",
+        "license": "ISC",
+        "license-url": "https://lucide.dev/license",
+        "description": "Icon shapes drawn on the keys, in the settings panel and in the action icons"
+    },
     "inter": {
         "copyright": "The Inter Project Authors",
         "original-url": "https://github.com/rsms/inter",

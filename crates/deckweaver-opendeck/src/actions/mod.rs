@@ -116,6 +116,7 @@ impl<A: DeckAction> Action for Deck<A> {
     ) -> OpenActionResult<()> {
         // A key removed mid-hold never gets its key_up. A no-op for actions that never repeat.
         crate::key_repeat::stop(&instance.instance_id.to_string());
+        crate::knob_touch::forget(&instance.instance_id.to_string());
         shared::unregister_instance(instance);
         Ok(())
     }
@@ -214,6 +215,6 @@ where
     crate::key_repeat::start(
         instance.instance_id.to_string(),
         settings.hold_repeat_interval(),
-        move || apply(&shared::core().lock(), &device_id, step),
+        move || apply(shared::core(), &device_id, step),
     );
 }

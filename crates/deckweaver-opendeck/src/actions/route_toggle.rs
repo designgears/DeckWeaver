@@ -29,9 +29,7 @@ impl DeckAction for RouteToggleAction {
         ) else {
             return Ok(());
         };
-        crate::shared::core()
-            .lock()
-            .toggle_route(source_id, target_id);
+        crate::shared::core().toggle_route(source_id, target_id);
         Ok(())
     }
 }
