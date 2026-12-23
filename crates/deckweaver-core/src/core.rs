@@ -1,6 +1,6 @@
 use crate::action::{ActionConfig, ActionState, ActionType, CachedBaseRender, CachedIcon, Role};
 use crate::clips::Clips;
-use crate::devices::{Device, DeviceType, HardwareDevice, Status, apply_patch_op};
+use crate::devices::{Device, DeviceType, HardwareDevice, SavedHardware, Status, apply_patch_op};
 use crate::filters::{self, FilterChange, FilterKind, SentFilters};
 use crate::meter::Meter;
 use crate::render::{
@@ -28,6 +28,10 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 /// How long a volume just sent to PipeWeaver counts as the device's volume before the status it
 /// reports is trusted again. The echo normally arrives within a few milliseconds.
 const SENT_VOLUME_TTL: Duration = Duration::from_millis(250);
+/// The same for a hardware switch, which makes PipeWeaver link and unlink devices first.
+const SENT_SWITCH_TTL: Duration = Duration::from_millis(500);
+/// How often to look whether any action shows a PipeWeaver meter.
+const METER_POLL: Duration = Duration::from_millis(250);
 
 /// The release version, stamped in by build.sh/release.sh (scripts/version.sh: the git tag). A plain
 /// `cargo build` falls back to the crate version, a 0.0.0 placeholder: versions live in tags.
@@ -133,6 +137,7 @@ pub struct DeckWeaverCore {
     focus: Arc<crate::focus::FocusTracker>,
     /// Recording clips and playing sounds.
     clips: Clips,
+    sent_switches: Mutex<SentSwitches>,
 }
 
 impl DeckWeaverCore {
@@ -148,6 +153,7 @@ impl DeckWeaverCore {
             pulse: crate::pulse::PulseBackend::new(),
             focus: crate::focus::FocusTracker::new(),
             clips: Clips::default(),
+            sent_switches: Mutex::default(),
         }
     }
 
@@ -307,13 +313,8 @@ impl DeckWeaverCore {
 
     /// The current node id of a hardware device saved in an action's settings. See
     /// [`Status::resolve_hardware_node`].
-    pub fn resolve_hardware_node(
-        &self,
-        description: Option<&str>,
-        saved_node_id: Option<u32>,
-        is_input: bool,
-    ) -> Option<u32> {
-        self.with_status(|s| s.resolve_hardware_node(description, saved_node_id, is_input))
+    pub fn resolve_hardware_node(&self, saved: &SavedHardware, is_input: bool) -> Option<u32> {
+        self.with_status(|s| s.resolve_hardware_node(saved, is_input))
             .flatten()
     }
 
@@ -543,34 +544,30 @@ impl DeckWeaverCore {
         }) else {
             return false;
         };
-        let already_attached = attached
-            .iter()
-            .any(|device| device.node_id == Some(node_id));
+        let mut sent_switches = self.sent_switches.lock();
+        let (attach, detach) = sent_switches.plan(device_id, &attached, node_id);
 
         let mut success = true;
 
-        if !already_attached {
+        if attach {
             success &= self.send_command(Command::AttachPhysicalNode {
                 target_id: device_id.to_string(),
                 node_id,
             });
         }
 
-        // Everything else attached to this device goes, unmatched descriptors included.
-        let mut remove_indices: Vec<usize> = attached
-            .iter()
-            .filter(|device| device.node_id != Some(node_id))
-            .filter_map(|device| device.attachment_index)
-            .collect();
-        remove_indices.sort_unstable_by(|a, b| b.cmp(a));
-
-        for index in remove_indices {
+        for &index in &detach {
             success &= self.send_command(Command::RemovePhysicalNode {
                 target_id: device_id.to_string(),
                 index,
             });
         }
 
+        if !success {
+            sent_switches.forget(device_id);
+        } else if attach || !detach.is_empty() {
+            sent_switches.sent(device_id, node_id);
+        }
         success
     }
 
@@ -670,37 +667,9 @@ impl DeckWeaverCore {
     }
 
     fn start_meter_thread(&self, stopped: watch::Receiver<()>) -> JoinHandle<()> {
-        let meter_data = self.meter_data.clone();
-        let actions = self.actions.clone();
-
-        spawn_async("deckweaver-meter", stopped, async move {
-            let url = format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/api/websocket/meter");
-
-            loop {
-                if !any_channel_meters(&actions) {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                if let Ok((mut ws, _)) = connect_async(&url).await {
-                    while any_channel_meters(&actions) {
-                        tokio::select! {
-                            msg = ws.next() => match msg {
-                                Some(Ok(Message::Text(text))) => {
-                                    handle_meter_message(&text, &meter_data);
-                                }
-                                Some(Ok(_)) => {}
-                                Some(Err(_)) | None => break,
-                            },
-                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                        }
-                    }
-                    // Nothing will update these any more; a level left behind would stay on the
-                    // deck as a frozen meter.
-                    meter_data.write().clear();
-                }
-                tokio::time::sleep(RECONNECT_DELAY).await;
-            }
-        })
+        let url = format!("ws://{DEFAULT_HOST}:{DEFAULT_PORT}/api/websocket/meter");
+        let follow = follow_meters(url, self.actions.clone(), self.meter_data.clone());
+        spawn_async("deckweaver-meter", stopped, follow)
     }
 
     fn start_render_thread(&self, stopped: watch::Receiver<()>) -> JoinHandle<()> {
@@ -875,6 +844,43 @@ async fn run_websocket_session(
     }
 }
 
+/// Keep `meter_data` up to date for as long as any action shows a PipeWeaver meter.
+async fn follow_meters(
+    url: String,
+    actions: Arc<RwLock<HashMap<String, ActionState>>>,
+    meter_data: Arc<RwLock<HashMap<String, u8>>>,
+) {
+    loop {
+        if !any_channel_meters(&actions) {
+            tokio::time::sleep(METER_POLL).await;
+            continue;
+        }
+        let mut lost = true;
+        if let Ok((mut ws, _)) = connect_async(&url).await {
+            lost = loop {
+                if !any_channel_meters(&actions) {
+                    break false;
+                }
+                tokio::select! {
+                    msg = ws.next() => match msg {
+                        Some(Ok(Message::Text(text))) => handle_meter_message(&text, &meter_data),
+                        Some(Ok(_)) => {}
+                        Some(Err(_)) | None => break true,
+                    },
+                    _ = tokio::time::sleep(METER_POLL) => {}
+                }
+            };
+            // Nothing will update these any more; a level left behind would stay on the deck as a
+            // frozen meter.
+            meter_data.write().clear();
+        }
+        // Only when it failed: leaving a page with meters must not hold up those on the next.
+        if lost {
+            tokio::time::sleep(RECONNECT_DELAY).await;
+        }
+    }
+}
+
 /// Whether any action shows the level of a PipeWeaver channel. App actions meter through
 /// PulseAudio and need nothing from this feed.
 fn any_channel_meters(actions: &RwLock<HashMap<String, ActionState>>) -> bool {
@@ -948,7 +954,7 @@ fn refresh_action(
         // configure time.
         state.config.routed_to = app.as_ref().and_then(|a| a.routed_to.clone());
         state.config.app_icon_path = app.as_ref().and_then(|a| {
-            crate::icon_loader::find_icon_for_app(
+            crate::icon_loader::app_icon(
                 a.icon_name.as_deref(),
                 &a.name,
                 Some(&a.key),
@@ -1332,6 +1338,53 @@ impl SentVolumes {
     fn set(&mut self, device_id: &str, mix_b: bool, volume: u8) {
         self.0
             .insert((device_id.to_string(), mix_b), (volume, Instant::now()));
+    }
+}
+
+/// Hardware switches PipeWeaver may not have reported back yet, by the device they are for.
+///
+/// Hardware is detached by its place in the device's list. Counted from the reported list, a second
+/// press right after the first would detach what the first one attached.
+#[derive(Default)]
+struct SentSwitches(HashMap<String, (u32, Instant)>);
+
+impl SentSwitches {
+    /// What leaves `node_id` as the only hardware attached to a device: whether to attach it, and
+    /// the places to detach afterwards, the last one first.
+    fn plan(
+        &mut self,
+        device_id: &str,
+        reported: &[HardwareDevice],
+        node_id: u32,
+    ) -> (bool, Vec<usize>) {
+        self.0
+            .retain(|_, (_, sent)| sent.elapsed() < SENT_SWITCH_TTL);
+        let attached: Vec<(Option<u32>, usize)> = match self.0.get(device_id) {
+            // The switch on its way leaves just this one.
+            Some((previous, _)) => vec![(Some(*previous), 0)],
+            None => reported
+                .iter()
+                .filter_map(|device| Some((device.node_id, device.attachment_index?)))
+                .collect(),
+        };
+        let attach = attached.iter().all(|(node, _)| *node != Some(node_id));
+        // Everything else goes, hardware that is not connected included.
+        let mut detach: Vec<usize> = attached
+            .iter()
+            .filter(|(node, _)| *node != Some(node_id))
+            .map(|(_, place)| *place)
+            .collect();
+        detach.sort_unstable_by(|a, b| b.cmp(a));
+        (attach, detach)
+    }
+
+    fn sent(&mut self, device_id: &str, node_id: u32) {
+        self.0
+            .insert(device_id.to_string(), (node_id, Instant::now()));
+    }
+
+    fn forget(&mut self, device_id: &str) {
+        self.0.remove(device_id);
     }
 }
 
@@ -1882,5 +1935,94 @@ mod tests {
         let status = status.into_inner().expect("a readable status");
         assert_eq!(status.get_sources().len(), 1);
         assert!(status.is_routed(CHAT, PHONES));
+    }
+
+    /// Attached hardware as PipeWeaver reports it, by node id.
+    fn attached(nodes: &[u32]) -> Vec<HardwareDevice> {
+        let device = |(place, node_id): (usize, &u32)| HardwareDevice {
+            node_id: Some(*node_id),
+            name: None,
+            description: None,
+            attachment_index: Some(place),
+        };
+        nodes.iter().enumerate().map(device).collect()
+    }
+
+    /// Press a switch key for each of `nodes` before PipeWeaver reports any of it back, and do what
+    /// PipeWeaver does with the commands.
+    fn switch_quickly(reported: &[u32], nodes: &[u32]) -> Vec<u32> {
+        let mut sent = SentSwitches::default();
+        let mut list = reported.to_vec();
+        for &node in nodes {
+            let (attach, detach) = sent.plan(PHONES, &attached(reported), node);
+            if attach {
+                list.push(node);
+            }
+            for place in detach {
+                list.remove(place);
+            }
+            sent.sent(PHONES, node);
+        }
+        list
+    }
+
+    #[test]
+    fn quick_switches_leave_the_last_hardware_attached() {
+        assert_eq!(switch_quickly(&[1], &[2]), [2]);
+        assert_eq!(switch_quickly(&[1], &[2, 2]), [2]);
+        assert_eq!(switch_quickly(&[1], &[2, 1]), [1]);
+        assert_eq!(switch_quickly(&[1, 3], &[2, 4, 4]), [4]);
+        assert_eq!(switch_quickly(&[], &[2, 2]), [2]);
+        assert_eq!(switch_quickly(&[1, 2, 3], &[2]), [2]);
+    }
+
+    #[test]
+    fn an_old_switch_no_longer_counts() {
+        let mut sent = SentSwitches::default();
+        sent.sent(PHONES, 2);
+        assert_eq!(sent.plan(PHONES, &attached(&[1]), 2), (false, vec![]));
+        assert_eq!(sent.plan(SPEAKERS, &attached(&[1]), 2), (true, vec![0]));
+        sent.0.get_mut(PHONES).unwrap().1 -= SENT_SWITCH_TTL;
+        assert_eq!(sent.plan(PHONES, &attached(&[1]), 2), (true, vec![0]));
+    }
+
+    /// The next page's meters must not wait out the delay that is for a lost connection.
+    #[tokio::test]
+    async fn meters_come_back_right_after_a_page_switch() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", server.local_addr().unwrap());
+        let (actions, levels) = (Arc::default(), Arc::default());
+        let follow = tokio::spawn(follow_meters(
+            url,
+            Arc::clone(&actions),
+            Arc::clone(&levels),
+        ));
+        for _ in 0..2 {
+            let mut config = ActionConfig::new("dial".into(), ActionType::Knob, 200, 100);
+            config.device_id = Some(CHAT.into());
+            config.meters_enabled = true;
+            actions
+                .write()
+                .insert("dial".to_string(), ActionState::new(config));
+            let connected = tokio::time::timeout(RECONNECT_DELAY / 2, async {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let reading = serde_json::json!({ "id": CHAT, "percent": 40 });
+                ws.send(Message::text(reading.to_string())).await.unwrap();
+                while levels.read().get(CHAT) != Some(&40) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                ws
+            });
+            let mut ws = connected.await.expect("no meters in time");
+            actions.write().clear();
+            // It hangs up, and leaves no level behind.
+            let gone = async { while let Some(Ok(_)) = ws.next().await {} };
+            tokio::time::timeout(RECONNECT_DELAY / 2, gone)
+                .await
+                .unwrap();
+            assert!(levels.read().is_empty());
+        }
+        follow.abort();
     }
 }

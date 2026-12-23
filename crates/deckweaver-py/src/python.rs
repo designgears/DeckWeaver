@@ -176,10 +176,11 @@ impl ActionConfig {
         &mut self,
         is_input: bool,
         description: Option<String>,
+        name: Option<String>,
         node_id: Option<u32>,
     ) {
         self.inner.role = Role::Switch { is_input };
-        self.inner.hardware = SavedHardware::new(description, node_id);
+        self.inner.hardware = SavedHardware::new(description, name, node_id);
     }
 
     /// Route toggle: the target whose route from `device_id` the key flips. Send app: the channel
@@ -720,6 +721,19 @@ impl DeckWeaverCore {
 
     fn toggle_route(&self, source_id: &str, target_id: &str) -> bool {
         self.inner.toggle_route(source_id, target_id)
+    }
+
+    /// The current node id of the hardware device saved in a switch key's settings, or None while
+    /// it isn't connected.
+    fn resolve_hardware_node(
+        &self,
+        description: Option<String>,
+        name: Option<String>,
+        node_id: Option<u32>,
+        is_input: bool,
+    ) -> Option<u32> {
+        let saved = SavedHardware::new(description, name, node_id)?;
+        self.inner.resolve_hardware_node(&saved, is_input)
     }
 
     fn switch_output_hardware_device(&self, target_id: &str, node_id: u32) -> bool {

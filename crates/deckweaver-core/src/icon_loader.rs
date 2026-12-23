@@ -274,8 +274,19 @@ fn search_theme(
         return;
     };
     for entry in entries.flatten() {
+        // The listing already says what most entries are. Asking the disk about every icon file
+        // made up most of the search.
+        let is_icon = |path: &Path| {
+            path.extension()
+                .is_some_and(|ext| ["svg", "png", "xpm"].iter().any(|known| ext == *known))
+        };
         let path = entry.path();
-        if !path.is_dir() {
+        let is_dir = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => !is_icon(&path) && path.is_dir(),
+            Ok(kind) => kind.is_dir(),
+            Err(_) => path.is_dir(),
+        };
+        if !is_dir {
             continue;
         }
         // Take the size from whichever component carries one, so both directory layouts work.
@@ -327,13 +338,94 @@ mod icon_name_tests {
     }
 
     #[test]
+    fn an_icon_is_looked_up_once_without_waiting_for_it() {
+        let lookups: &'static IconLookups = Box::leak(Box::default());
+        let (finish, wait) = std::sync::mpsc::channel::<()>();
+        let slow = move || {
+            wait.recv().ok()?;
+            Some("/icon.png".to_string())
+        };
+        assert_eq!(lookups.get("app".into(), slow), None);
+        let again = || panic!("already being looked up");
+        assert_eq!(lookups.get("app".into(), again), None);
+        finish.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while lookups.get("app".into(), again).is_none() {
+            assert!(start.elapsed().as_secs() < 5, "never found");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            lookups.get("app".into(), again).as_deref(),
+            Some("/icon.png")
+        );
+    }
+
+    #[test]
     fn empty_name_resolves_to_nothing() {
         assert!(find_icon_by_name("").is_none());
         assert!(find_icon_by_name("   ").is_none());
     }
 }
 
+/// Results of [`find_icon_for_app`], each looked up on a thread of its own.
+#[derive(Default)]
+struct IconLookups(parking_lot::Mutex<HashMap<String, Option<String>>>);
+
+impl IconLookups {
+    /// What `find` came up with for `key`. `None` until it is done, which later calls pick up.
+    fn get(
+        &'static self,
+        key: String,
+        find: impl FnOnce() -> Option<String> + Send + 'static,
+    ) -> Option<String> {
+        let mut known = self.0.lock();
+        if let Some(icon) = known.get(&key) {
+            return icon.clone();
+        }
+        known.insert(key.clone(), None);
+        drop(known);
+        std::thread::spawn(move || {
+            if let Some(icon) = find() {
+                self.0.lock().insert(key, Some(icon));
+            }
+        });
+        None
+    }
+}
+
+/// [`find_icon_for_app`] for the render loop, which asks once per frame per action and holds locks
+/// that key presses need: searching the icon themes can take a second or more. `None` until the
+/// search is done. Results are stable for a session.
+pub fn app_icon(
+    icon_name: Option<&str>,
+    app_name: &str,
+    binary: Option<&str>,
+    steam_app_id: Option<&str>,
+) -> Option<String> {
+    static LOOKUPS: std::sync::LazyLock<IconLookups> =
+        std::sync::LazyLock::new(IconLookups::default);
+    let key = format!(
+        "{}\u{1}{}\u{1}{}\u{1}{}",
+        icon_name.unwrap_or_default(),
+        app_name,
+        binary.unwrap_or_default(),
+        steam_app_id.unwrap_or_default()
+    );
+    let owned = |text: Option<&str>| text.map(str::to_string);
+    let (icon_name, app_name) = (owned(icon_name), app_name.to_string());
+    let (binary, steam_app_id) = (owned(binary), owned(steam_app_id));
+    LOOKUPS.get(key, move || {
+        find_icon_for_app(
+            icon_name.as_deref(),
+            &app_name,
+            binary.as_deref(),
+            steam_app_id.as_deref(),
+        )
+    })
+}
+
 /// Resolve an icon for an application, given whatever the sound server told us about it.
+/// Searches the disk every time.
 ///
 /// `application.icon_name` is the happy path, but plenty of apps never set it — every Flatpak
 /// checked here included. For those, the `.desktop` entry is the authority: it is what the app
@@ -347,38 +439,14 @@ pub fn find_icon_for_app(
     binary: Option<&str>,
     steam_app_id: Option<&str>,
 ) -> Option<String> {
-    // The render loop asks once per frame per action; walking the icon and application
-    // directories at that rate would be gratuitous. Results are stable for a session.
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<String>>>> =
-        std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-    let cache_key = format!(
-        "{}\u{1}{}\u{1}{}\u{1}{}",
-        icon_name.unwrap_or_default(),
-        app_name,
-        binary.unwrap_or_default(),
-        steam_app_id.unwrap_or_default()
-    );
-
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&cache_key)
-    {
-        return hit.clone();
-    }
-
     // The desktop entry is tried first: an app that lies about its name lies about its icon too
     // (Vesktop advertises "chromium-browser"), and the entry is the one thing it ships to describe
     // itself accurately. `application.icon_name` is the fallback for apps with no entry at all.
-    let resolved = icon_from_desktop_entry(app_name, binary)
+    icon_from_desktop_entry(app_name, binary)
         .or_else(|| steam_app_id.and_then(steam_artwork))
         .or_else(|| icon_name.and_then(find_icon_by_name))
         // Last resort: some apps do use their binary as the icon name.
-        .or_else(|| binary.and_then(find_icon_by_name));
-
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(cache_key, resolved.clone());
-    }
-    resolved
+        .or_else(|| binary.and_then(find_icon_by_name))
 }
 
 /// Artwork Steam keeps for an installed app, best first.

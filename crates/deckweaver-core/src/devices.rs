@@ -139,20 +139,27 @@ pub struct HardwareDevice {
 /// A hardware device as an action's settings name it.
 ///
 /// PipeWire hands out node ids anew on every start and replug, so the description is what
-/// identifies it. The id only picks between devices sharing a description, or stands on its own
-/// when no description was saved.
+/// identifies it, and PipeWire's name for it tells two of the same model apart. The id is what
+/// settings from before the name was saved have for that, and stands on its own when no
+/// description was saved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SavedHardware {
     pub description: Option<String>,
+    pub name: Option<String>,
     pub node_id: Option<u32>,
 }
 
 impl SavedHardware {
-    /// `None` when neither is set, i.e. no device has been chosen.
-    pub fn new(description: Option<String>, node_id: Option<u32>) -> Option<Self> {
+    /// `None` without a description or an id, i.e. no device has been chosen.
+    pub fn new(
+        description: Option<String>,
+        name: Option<String>,
+        node_id: Option<u32>,
+    ) -> Option<Self> {
         let description = description.filter(|text| !text.is_empty());
         (description.is_some() || node_id.is_some()).then_some(Self {
             description,
+            name,
             node_id,
         })
     }
@@ -445,34 +452,26 @@ impl Status {
 
     /// The current node id of a hardware device saved in an action's settings.
     ///
-    /// PipeWire hands out node ids anew on every start and replug, so the description is what
-    /// identifies the device. The saved id only picks between devices sharing a description, or
-    /// stands on its own when no description was saved. `None` when the device is not connected.
-    pub fn resolve_hardware_node(
-        &self,
-        description: Option<&str>,
-        saved_node_id: Option<u32>,
-        is_input: bool,
-    ) -> Option<u32> {
-        let Some(description) = description.filter(|text| !text.is_empty()) else {
-            return saved_node_id;
+    /// See [`SavedHardware`] for what identifies it. `None` when it is not connected.
+    pub fn resolve_hardware_node(&self, saved: &SavedHardware, is_input: bool) -> Option<u32> {
+        let Some(description) = saved.description.as_deref() else {
+            return saved.node_id;
         };
         let device_type = if is_input {
             PipeweaverDeviceType::Source
         } else {
             PipeweaverDeviceType::Target
         };
-        let mut matches = self.audio.devices[device_type]
-            .iter()
-            .filter(|device| device.description.as_deref() == Some(description))
-            .map(|device| device.node_id);
-        let first = matches.next()?;
-        if Some(first) == saved_node_id {
-            return Some(first);
-        }
-        matches
-            .find(|&node_id| Some(node_id) == saved_node_id)
-            .or(Some(first))
+        let matches = || {
+            self.audio.devices[device_type]
+                .iter()
+                .filter(|device| device.description.as_deref() == Some(description))
+        };
+        matches()
+            .find(|device| saved.name.is_some() && device.name == saved.name)
+            .or_else(|| matches().find(|device| Some(device.node_id) == saved.node_id))
+            .or_else(|| matches().next())
+            .map(|device| device.node_id)
     }
 
     pub fn get_hardware_device_name(&self, node_id: u32, is_input: bool) -> Option<String> {
@@ -505,13 +504,11 @@ impl Status {
                 self.get_attached_output_hardware_devices(device_id),
             )
         };
-        let connected = self
-            .resolve_hardware_node(saved.description.as_deref(), saved.node_id, is_input)
-            .and_then(|id| {
-                self.audio.devices[hardware]
-                    .iter()
-                    .find(|d| d.node_id == id)
-            });
+        let connected = self.resolve_hardware_node(saved, is_input).and_then(|id| {
+            self.audio.devices[hardware]
+                .iter()
+                .find(|d| d.node_id == id)
+        });
         let state = match connected {
             None => HardwareState::Unplugged,
             Some(found) if attached.iter().any(|d| d.node_id == Some(found.node_id)) => {
@@ -937,7 +934,10 @@ mod tests {
             device(60, "Headset"),
             device(70, "Headset"),
         ];
-        let resolve = |description, saved| status.resolve_hardware_node(description, saved, false);
+        let resolve = |description: Option<&str>, node_id| {
+            let saved = SavedHardware::new(description.map(str::to_string), None, node_id).unwrap();
+            status.resolve_hardware_node(&saved, false)
+        };
 
         // 50 was the headset before the reboot; now it is the speakers.
         assert_eq!(resolve(Some("Headset"), Some(50)), Some(60));
@@ -950,10 +950,33 @@ mod tests {
         assert_eq!(resolve(None, Some(50)), Some(50));
         assert_eq!(resolve(Some(""), Some(50)), Some(50));
         assert_eq!(resolve(Some("Speakers"), None), Some(50));
-        assert_eq!(
-            status.resolve_hardware_node(Some("Speakers"), Some(50), true),
-            None
-        );
+        let input = SavedHardware::new(Some("Speakers".to_string()), None, Some(50)).unwrap();
+        assert_eq!(status.resolve_hardware_node(&input, true), None);
+    }
+
+    /// Two of the same model share a description, and after a reboot even the id of the one that
+    /// was picked may be the other one's.
+    #[test]
+    fn the_picked_one_of_two_identical_devices_is_found_after_a_reboot() {
+        let mut status = Status::default();
+        status.audio.devices[PipeweaverDeviceType::Target] =
+            [(60, "usb-dac.analog"), (70, "usb-dac.2.analog")]
+                .map(|(node_id, name)| PipeweaverPhysicalDevice {
+                    node_id,
+                    name: Some(name.to_string()),
+                    description: Some("USB DAC".to_string()),
+                    ..Default::default()
+                })
+                .into();
+        let resolve = |name: Option<&str>, node_id| {
+            let description = Some("USB DAC".to_string());
+            let saved = SavedHardware::new(description, name.map(str::to_string), node_id);
+            status.resolve_hardware_node(&saved.unwrap(), false)
+        };
+        assert_eq!(resolve(Some("usb-dac.2.analog"), Some(60)), Some(70));
+        assert_eq!(resolve(Some("usb-dac.2.analog"), None), Some(70));
+        assert_eq!(resolve(Some("usb-dac.3.analog"), Some(70)), Some(70));
+        assert_eq!(resolve(None, None), Some(60));
     }
 
     fn hardware(id: &str, name: Option<&str>, description: &str) -> PipeweaverPhysicalDevice {
@@ -1028,7 +1051,7 @@ mod tests {
         status.audio.profile.devices.targets.physical_devices = vec![channel];
 
         let check = |description: Option<&str>, node_id, is_input| {
-            let saved = SavedHardware::new(description.map(str::to_string), node_id).unwrap();
+            let saved = SavedHardware::new(description.map(str::to_string), None, node_id).unwrap();
             status.switch_hardware(PHONES, &saved, is_input)
         };
         let is = |name: &str, state| (name.to_string(), state);
@@ -1054,7 +1077,7 @@ mod tests {
             check(Some("Headset"), None, true).1,
             HardwareState::Unplugged
         );
-        assert_eq!(SavedHardware::new(Some(String::new()), None), None);
+        assert_eq!(SavedHardware::new(Some(String::new()), None, None), None);
     }
 
     #[test]

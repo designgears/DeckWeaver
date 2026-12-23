@@ -796,7 +796,7 @@ class BaseAction(ActionBase):
 
     def _build_icon_row(self) -> Adw.ActionRow:
         lm = self.plugin_base.lm
-        icon_row = Adw.ActionRow()
+        icon_row = self._plain_row()
         icon_row.set_title(lm.get("ui.custom_icon.title"))
 
         icon_content_box = Gtk.Box(
@@ -871,12 +871,21 @@ class BaseAction(ActionBase):
         error_row.add_css_class("warning")
         return error_row
 
+    @staticmethod
+    def _plain_row() -> Adw.ActionRow:
+        """A row that shows its texts as they are. Rows read them as markup otherwise, which leaves
+        a name with "&" or "<" in it blank."""
+        row = Adw.ActionRow()
+        row.set_use_markup(False)
+        return row
+
     def _build_device_expander(
         self, title: str, subtitle: str, on_expanded, on_refresh, min_height: int = 220
     ) -> tuple[Adw.ExpanderRow, Gtk.Box]:
         """An expander listing devices in a scrolled box, with a refresh button. Returns the
         expander and the box to fill."""
         expander = Adw.ExpanderRow()
+        expander.set_use_markup(False)  # it shows names, see _plain_row
         expander.set_title(title)
         expander.set_subtitle(subtitle)
 
@@ -1064,7 +1073,7 @@ class BaseAction(ActionBase):
 
     def _build_device_row(self, device, callback, selected: bool) -> Adw.ActionRow:
         """Create a styled device row"""
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title(device.name)
         
         device_type = "Source" if int(device.device_type) == 0 else "Target"
@@ -1417,36 +1426,26 @@ class _HardwareSwitchButtonAction(ButtonAction):
         settings = self.get_settings()
         self._hardware_device_description = settings.get("hardware_device_description")
         self._hardware_device_name = settings.get("hardware_device_name")
+        self._hardware_device_node_id = settings.get("hardware_device_node_id")
 
-        self._resolve_hardware_node_id()
-
-    def _resolve_hardware_node_id(self):
-        """Find the selected device's current node id from its description.
+    def _current_hardware_node_id(self) -> Optional[int]:
+        """The selected device's node id right now, None while it isn't connected.
 
         PipeWire hands out node ids anew on every start and replug, and nothing is listed until
-        PipeWeaver has connected, so this also runs on each press rather than only on load.
+        PipeWeaver has connected, so this is asked for on each press rather than kept.
         """
-        if self._hardware_device_description is None:
-            return
-        matches = [
-            device for device in self._hardware_devices()
-            if device.description == self._hardware_device_description
-        ]
-        if not matches:
-            self._hardware_device_node_id = None
-            return
-        # Two identical devices share a description; keep the one that was picked.
-        device = next(
-            (d for d in matches if d.node_id == self._hardware_device_node_id), matches[0]
+        return self._core.resolve_hardware_node(
+            self._hardware_device_description,
+            self._hardware_device_name,
+            self._hardware_device_node_id,
+            self.IS_INPUT,
         )
-        self._hardware_device_node_id = device.node_id
-        # Back-fill name if missing
-        if not self._hardware_device_name and device.name:
-            self._hardware_device_name = device.name
 
     def _hardware_device_subtitle(self) -> str:
-        return self._hardware_device_name or self.plugin_base.lm.get(
-            f"{self.HARDWARE_KEY}.none", "No physical device selected"
+        return (
+            self._hardware_device_name
+            or self._hardware_device_description
+            or self.plugin_base.lm.get(f"{self.HARDWARE_KEY}.none", "No physical device selected")
         )
 
     def get_config_rows(self):
@@ -1480,7 +1479,10 @@ class _HardwareSwitchButtonAction(ButtonAction):
     def _build_config(self) -> ActionConfig:
         config = super()._build_config()
         config.use_hardware_switch(
-            self.IS_INPUT, self._hardware_device_description, self._hardware_device_node_id
+            self.IS_INPUT,
+            self._hardware_device_description,
+            self._hardware_device_name,
+            self._hardware_device_node_id,
         )
         return config
 
@@ -1496,22 +1498,25 @@ class _HardwareSwitchButtonAction(ButtonAction):
         )
 
     def _populate_source_device_list(self):
+        selected = self._current_hardware_node_id()
         self._fill_device_container(
             self.source_device_container,
             self._hardware_devices(),
-            self._build_hardware_device_row,
+            lambda device: self._build_hardware_device_row(
+                device, device.node_id is not None and device.node_id == selected
+            ),
             self.plugin_base.lm.get(f"{self.HARDWARE_KEY}.empty", "No physical devices found"),
             self.HARDWARE_EMPTY_HINT,
         )
 
-    def _build_hardware_device_row(self, device) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+    def _build_hardware_device_row(self, device, selected: bool) -> Adw.ActionRow:
+        row = self._plain_row()
         row.set_title(device.description or device.name or f"Node {device.node_id}")
         row.set_subtitle(device.name or "Physical device")
         row.device_data = device
         row.set_activatable(True)
         row.connect("activated", self._on_source_row_activated)
-        if device.node_id is not None and device.node_id == self._hardware_device_node_id:
+        if selected:
             row.add_css_class("selected")
         return row
 
@@ -1565,11 +1570,11 @@ class _HardwareSwitchButtonAction(ButtonAction):
     def event_callback(self, event: Any, data: Any):
         if event != Input.Key.Events.SHORT_UP:
             return
-        self._resolve_hardware_node_id()
-        if not self._device_id or self._hardware_device_node_id is None:
+        node_id = self._current_hardware_node_id()
+        if not self._device_id or node_id is None:
             return
 
-        self._switch_hardware_device(self._device_id, self._hardware_device_node_id)
+        self._switch_hardware_device(self._device_id, node_id)
 
 
 class SourceSwitchButtonAction(_HardwareSwitchButtonAction):
@@ -1844,7 +1849,7 @@ class AppActionMixin:
 
     def _build_focus_row(self) -> Adw.ActionRow:
         """Row for the follow-the-focused-window target."""
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title("Focused application")
         current = self._core.focused_app_name()
         row.set_subtitle(
@@ -1872,7 +1877,7 @@ class AppActionMixin:
         self._update_config()
 
     def _build_app_row(self, app) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title(app.name)
         state = "Muted" if app.is_muted else f"{app.volume}%"
         row.set_subtitle(f"{state} · {app.routed_to}" if app.routed_to else state)
@@ -1882,7 +1887,7 @@ class AppActionMixin:
         return row
 
     def _build_missing_app_row(self) -> Adw.ActionRow:
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title(self._device_name or str(self._device_id).removeprefix("app:"))
         row.set_subtitle("Not playing")
         row.set_sensitive(False)
@@ -2118,7 +2123,7 @@ class DefaultDeviceButtonAction(BaseAction):
 
     def _build_default_row(self, choice: tuple[str, str, str]) -> Adw.ActionRow:
         device_id, name, kind = choice
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title(name)
         row.set_subtitle(kind)
         row.set_activatable(True)
@@ -2348,7 +2353,7 @@ class SoundActionMixin:
         )
 
     def _build_button_row(self, title: str, subtitle: str, icon_name: str, on_clicked):
-        row = Adw.ActionRow()
+        row = self._plain_row()
         row.set_title(title)
         row.set_subtitle(subtitle)
         button = Gtk.Button(icon_name=icon_name, valign=Gtk.Align.CENTER)

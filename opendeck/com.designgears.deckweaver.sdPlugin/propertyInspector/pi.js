@@ -434,6 +434,7 @@ function initInspector(options) {
     saveSettings({
       hardware_device_node_id: selected?.value ? Number(selected.value) : null,
       hardware_device_description: selected?.dataset.description || null,
+      hardware_device_name: selected?.dataset.name || null,
     });
   });
   onChange("routeSource", (select) => saveSettings({ device_id: select.value || null, device_type: "source" }));
@@ -729,17 +730,25 @@ function fillSoundDevices() {
 function fillHardware(hardware) {
   const select = byId("physicalDevice");
   resetSelect(select, "Select a physical device…");
-  // Node ids change across reboots and replugs, so the description identifies the saved device and
-  // the id only decides between two that share it.
-  const { hardware_device_description: description, hardware_device_node_id: nodeId } = settings;
+  // Node ids change across reboots and replugs, so the description identifies the saved device, and
+  // its name, or before that was saved its id, decides between two that share it.
+  const {
+    hardware_device_description: description,
+    hardware_device_name: savedName,
+    hardware_device_node_id: nodeId,
+  } = settings;
   const candidates = description
     ? hardware.filter((device) => device.description === description)
     : hardware.filter((device) => device.node_id === nodeId);
-  const saved = candidates.find((device) => device.node_id === nodeId) || candidates[0];
+  const saved =
+    candidates.find((device) => savedName && device.name === savedName) ||
+    candidates.find((device) => device.node_id === nodeId) ||
+    candidates[0];
   for (const device of hardware) {
     const name = device.description || device.name || `Node ${device.node_id}`;
     const option = addOption(select, String(device.node_id ?? ""), name, device === saved);
     option.dataset.description = device.description || "";
+    option.dataset.name = device.name || "";
   }
 }
 
