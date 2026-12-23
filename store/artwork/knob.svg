@@ -2,11 +2,13 @@
   <defs>
     <linearGradient id="key" x2="0" y2="1"><stop stop-color="#2b303b"/><stop offset="1" stop-color="#15171c"/></linearGradient>
   </defs>
-  <rect x="4" y="4" width="136" height="136" rx="30" fill="url(#key)"/>
-  <g fill="none" stroke-width="10" stroke-linecap="round">
-    <path stroke="#3d4450" d="M39.5 104.5 A46 46 0 1 1 104.5 104.5"/>
-    <path stroke="#4a9eff" d="M39.5 104.5 A46 46 0 1 1 111.8 49.0"/>
+  <rect width="144" height="144" rx="22" fill="url(#key)"/>
+  <g transform="translate(7.3 13.4) scale(.9)">
+    <g fill="none" stroke-width="10" stroke-linecap="round">
+      <path stroke="#3d4450" d="M39.5 104.5 A46 46 0 1 1 104.5 104.5"/>
+      <path stroke="#4a9eff" d="M39.5 104.5 A46 46 0 1 1 111.8 49.0"/>
+    </g>
+    <circle cx="72" cy="72" r="30" fill="#fff"/>
+    <path stroke="#15171c" stroke-width="7" stroke-linecap="round" d="M84.1 65.0L92.8 60.0"/>
   </g>
-  <circle cx="72" cy="72" r="30" fill="#fff"/>
-  <path stroke="#15171c" stroke-width="7" stroke-linecap="round" d="M84.1 65.0L92.8 60.0"/>
 </svg>
