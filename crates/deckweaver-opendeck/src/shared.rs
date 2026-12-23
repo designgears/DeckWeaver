@@ -118,6 +118,7 @@ pub struct ActionSettings {
     pub orientation: Option<String>,
     pub hardware_device_node_id: Option<u32>,
     pub hardware_device_description: Option<String>,
+    pub hardware_device_name: Option<String>,
     /// Knob only. `None` means on: an action whose property inspector has never been opened
     /// should match the renderer's own default rather than silently hiding the readout. Kept as
     /// an `Option` so the derived `Default` — used as a fallback on the touch-tap path — agrees
@@ -299,10 +300,7 @@ fn build_config(
     // The update loop clears the key's title, so the name is ours to draw.
     config.show_name = true;
     config.role = settings.role;
-    config.hardware = SavedHardware::new(
-        settings.hardware_device_description.clone(),
-        settings.hardware_device_node_id,
-    );
+    config.hardware = saved_hardware(settings);
     config.route_target_id = settings.route_target_id.clone().filter(|id| !id.is_empty());
 
     if matches!(settings.role, Role::Clip | Role::Sound | Role::Clips) {
@@ -354,14 +352,19 @@ pub fn update_instance(instance: &Instance, action_type: ActionType, settings: &
     core().update_action(&instance.instance_id.to_string(), config);
 }
 
+fn saved_hardware(settings: &ActionSettings) -> Option<SavedHardware> {
+    SavedHardware::new(
+        settings.hardware_device_description.clone(),
+        settings.hardware_device_name.clone(),
+        settings.hardware_device_node_id,
+    )
+}
+
 /// The output/input switch keys: put the saved hardware device on the saved PipeWeaver device.
 pub fn switch_hardware_device(settings: &ActionSettings, is_input: bool) {
     let core = core();
-    let node_id = core.resolve_hardware_node(
-        settings.hardware_device_description.as_deref(),
-        settings.hardware_device_node_id,
-        is_input,
-    );
+    let node_id =
+        saved_hardware(settings).and_then(|saved| core.resolve_hardware_node(&saved, is_input));
     if let (Some(device_id), Some(node_id)) = (settings.device_id.as_deref(), node_id) {
         core.switch_physical_hardware_device(device_id, node_id, is_input);
     }

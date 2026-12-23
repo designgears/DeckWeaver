@@ -151,6 +151,10 @@ fn safe_name(name: &str) -> String {
 
 /// Save a clip as `<folder>/<name>/<name> <date> <time>.wav`, and as that folder's `latest.wav`.
 pub fn save(folder: &Path, name: &str, frames: &[Frame], factor: f32) -> Result<PathBuf, String> {
+    // One at a time: both the free name and the unfinished file are up for grabs until the end.
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock();
+
     let name = safe_name(name);
     let folder = folder.join(&name);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -334,6 +338,32 @@ mod tests {
     impl Drop for Folder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// As when a multi action presses two clip keys.
+    #[test]
+    fn clips_saved_at_the_same_moment_are_all_kept() {
+        let folder = Folder::new("together");
+        let start = std::sync::Barrier::new(4);
+        let paths: Vec<PathBuf> = std::thread::scope(|scope| {
+            let saves: Vec<_> = (1..=4u8)
+                .map(|n| {
+                    let (folder, start) = (&folder.0, &start);
+                    scope.spawn(move || {
+                        let frames = vec![[f32::from(n) / 8.0; 2]; RATE as usize];
+                        start.wait();
+                        save(folder, "Music", &frames, 1.0).unwrap()
+                    })
+                })
+                .collect();
+            saves.into_iter().map(|save| save.join().unwrap()).collect()
+        });
+        for (path, n) in paths.iter().zip(1..=4u8) {
+            let samples = &std::fs::read(path).unwrap()[44..];
+            let expected = (f32::from(n) / 8.0 * i16::MAX as f32).round() as i16;
+            assert_eq!(samples.len(), RATE as usize * 4);
+            assert!(samples.chunks(2).all(|s| s == expected.to_le_bytes()));
         }
     }
 

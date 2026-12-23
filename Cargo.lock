@@ -449,6 +449,7 @@ name = "deckweaver-py"
 version = "0.0.0"
 dependencies = [
  "deckweaver-core",
+ "log",
  "parking_lot",
  "pyo3",
  "pyo3-log",
